@@ -514,7 +514,7 @@ def test_generated_admin_password_must_be_changed():
     h.emit = lambda rec: lines.append(rec.getMessage())
     main.log.addHandler(h)
     try:
-        main._seed_admin(password="")
+        main._seed_admin(password="", browser=False)
     finally:
         main.log.removeHandler(h)
     pw = next((ln.split("password:", 1)[1].strip() for ln in lines if "password:" in ln), "")
@@ -548,7 +548,7 @@ def test_generated_admin_password_must_be_changed():
     check(r.status_code == 200 and not auth.get_user_by_id(uid)["must_change_pw"],
           f"從帳號管理設新密碼也算換掉了（{r.status_code}）")
 
-    main._seed_admin(password="")
+    main._seed_admin(password="", browser=False)
     check(auth.count_users() == 1, "已經有帳號時不會再建")
 
 

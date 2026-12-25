@@ -23,7 +23,7 @@ os.environ["VAM_CACHE_DIR"] = os.path.join(_TD, "cache")
 
 from fastapi.testclient import TestClient                 # noqa: E402
 
-from app import auth, db, main                            # noqa: E402
+from app import auth, db, main, security                  # noqa: E402
 from app.core import twofactor as tf                      # noqa: E402
 
 FAIL = []
@@ -60,6 +60,11 @@ def test_codes():
           "otpauth 網址帶得出帳號")
     svg = tf.qr_svg(tf.otpauth_uri(secret, "alice"))
     check(svg and "<svg" in svg, "QR code 在本機產生（segno）")
+    # The dialog caps the width at 220 px. A fixed width/height without a
+    # viewBox does not scale — it is clipped, and the code no longer scans.
+    head = svg[:svg.index(">")]
+    check("viewBox" in head and "width=" not in head and "height=" not in head,
+          f"QR 用 viewBox、不寫死尺寸，畫面縮小時整張一起縮（{head}）")
 
 
 def test_recovery_codes():
@@ -134,6 +139,15 @@ def test_login_flow():
     check(c.post("/api/auth/login/2fa",
                  json={"ticket": t, "code": codes[0]}).status_code == 400,
           "用過的備用碼不能再用")
+
+    # The code just refused still counts: typing the password again is not a
+    # sign-in and clears nothing (test_requestguards.py). From a clean slate:
+    conn = db.connect()
+    check(security.recent_failures(conn, "viewer1", "192.168.1.31") == 1,
+          "重打密碼不會把打錯驗證碼的次數歸零")
+    conn.execute("DELETE FROM login_events")
+    conn.commit()
+    conn.close()
 
     # a ticket dies after a few wrong codes, so a stolen one is not a playground
     t = c.post("/api/auth/login",

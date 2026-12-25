@@ -64,8 +64,18 @@ export function setAllGroups(names, open) {
 // longer is: App.vue has to know which group the open character belongs to
 // before it can decide which tabs to draw, and three components holding three
 // copies of that would drift the moment one of them saved.
+//
+// `groups` is what every page draws: the manual membership plus each archive
+// root's default category (backend core/rootgroups.py). Anything that *saves*
+// membership must start from `manual` instead — posting `groups` back would
+// turn every default into a manual choice that no longer follows its root.
 export const groupData = reactive({
-  groups: {},     // { group: [charName, ...] }
+  groups: {},     // { group: [charName, ...] } — effective, for drawing
+  manual: {},     // { group: [charName, ...] } — what is stored, for saving
+  unsorted: [],   // put in 未分類 by hand: a root's default leaves them there
+  defaults: {},   // { charName: group } — the root's default, where one agrees
+  conflicts: {},  // { charName: [{root, group}] } — roots that disagree
+  auto: [],       // characters placed by a default rather than by hand
   order: [],
   view: {},       // { group: {videos, profile, ratio, poster} } — deviations only
   ready: false,
@@ -73,9 +83,37 @@ export const groupData = reactive({
 
 export function applyGroups(d) {
   groupData.groups = d.groups || {}
+  // an older server answers without `manual`: then everything is manual
+  groupData.manual = d.manual || d.groups || {}
+  groupData.unsorted = d.unsorted || []
+  groupData.defaults = d.defaults || {}
+  groupData.conflicts = d.conflicts || {}
+  groupData.auto = d.auto || []
   groupData.order = d.order || []
   groupData.view = d.view || {}
   groupData.ready = true
+}
+
+/**
+ * The body that moves one character, built from the stored lists.
+ * `target`: a group name, '' for 未分類 (a choice that is remembered), or
+ * null for "back to the root's default" (no manual entry at all).
+ */
+export function moveBody(name, target, data = groupData) {
+  const groups = {}
+  for (const g of data.order)
+    groups[g] = (data.manual[g] || []).filter(n => n !== name)
+  if (target) (groups[target] = groups[target] || []).push(name)
+  const unsorted = (data.unsorted || []).filter(n => n !== name)
+  if (target === '') unsorted.push(name)
+  return { groups, order: data.order, unsorted }
+}
+
+/** Unresolved conflicts: roots disagree and the user has not chosen yet. */
+export function openConflicts(data = groupData) {
+  const placed = new Set(Object.values(data.manual).flat())
+  const chose = new Set(data.unsorted || [])
+  return Object.keys(data.conflicts || {}).filter(n => !placed.has(n) && !chose.has(n))
 }
 
 export async function loadGroups() {

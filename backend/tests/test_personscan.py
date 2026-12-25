@@ -95,12 +95,13 @@ def test_forget_tree_escapes_wildcards(tmp: Path):
     print("\n整個資料夾的清除要逸出 LIKE 萬用字元")
     c = ps.Cache(tmp / "f.sqlite3")
     # the real archive root that broke this in videoflags
-    keep = Path(r"N:\Social MediaX亞洲\someone\pic.jpg")
-    doomed = Path(r"N:\Social Media_亞洲\someone\pic.jpg")
+    n = Path("N:\\") if os.name == "nt" else Path("/n")   # Linux: the Docker image
+    keep = n / "Social MediaX亞洲" / "someone" / "pic.jpg"
+    doomed = n / "Social Media_亞洲" / "someone" / "pic.jpg"
     for p in (keep, doomed):
         c.put(p, 10, 1.0, 1)
     c.flush()
-    c.forget_tree(Path(r"N:\Social Media_亞洲"))
+    c.forget_tree(n / "Social Media_亞洲")
     check(c.get(doomed, 10, 1.0) is None, "指定的資料夾被清掉了")
     check(c.get(keep, 10, 1.0) == 1,
           "`_` 沒有被當成萬用字元，隔壁那個名字幾乎一樣的資料夾沒被波及")

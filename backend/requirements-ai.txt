@@ -13,6 +13,8 @@
 #
 # Windows: insightface has no prebuilt wheel and compiles on install, which
 # needs Microsoft C++ Build Tools ("Desktop development with C++").
+# The Windows package (installer / portable zip) carries a prebuilt one in
+# wheels/, which 設定 → AI 功能 points pip at (core/aiinstall.py).
 
 # PyTorch's CUDA builds come from its own index, not PyPI (about 7.5 GB installed).
 --extra-index-url https://download.pytorch.org/whl/cu130

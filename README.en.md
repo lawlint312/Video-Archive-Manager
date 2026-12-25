@@ -160,7 +160,7 @@ Every tool that changes a video **verifies** the result: if verification fails, 
 
 # Installing and running
 
-VAM is developed and used on **Windows 10 / 11**, and the launch scripts are `.bat` files. The backend is Python and should run on Linux / macOS too, but that has not been tested.
+VAM is developed and used on **Windows 10 / 11**, and the launch scripts are `.bat` files. **On Windows the easiest way is the installer or the portable package** (section 0 below): nothing else to install. **On Linux hosts and NAS, use Docker** (section 4 below); the full test suite has been run in the Linux container. Installing directly on Linux / macOS has not been tested.
 
 Installation has three layers, and **only the first is required**. A missing optional component never breaks VAM: the feature that needs it says in the interface what is missing.
 
@@ -173,6 +173,37 @@ Installation has three layers, and **only the first is required**. A missing opt
 | Frame timing repair | GPAC's `MP4Box` | 2. Optional |
 | Face recognition | `requirements-ai.txt`, NVIDIA GPU | 3. AI |
 | Person detection | `requirements-ai.txt`, a model file (GPU optional) | 3. AI |
+
+### 0. Windows installer or portable package (easiest)
+
+Download one of these from [GitHub Releases](https://github.com/lawlint312/Video-Archive-Manager/releases):
+
+- **`VAM-<version>-windows-x64-setup.exe`** (about 70 MB): the installer. It installs under your own account, with no
+  administrator rights; it adds Start menu and desktop shortcuts, can start VAM in the background when you sign in to
+  Windows, and uninstalls from "Add or remove programs".
+- **`VAM-<version>-windows-x64.zip`** (about 110 MB): the portable package. Extract it and run; it writes nothing
+  anywhere else on the system.
+
+Both contain the same thing: Python, every package (Pillow included), FFmpeg 8 and the built web interface, so
+**there is nothing else to install**. Neither file is code-signed, so the first run may show "Windows protected your
+PC": click "More info" → "Run anyway".
+
+1. Run the installer; or right-click the zip → "Extract All", somewhere permanent (e.g. `D:\VAM`), and do not run it from inside the zip.
+2. Open **Video Archive Manager** from the Start menu (portable: double-click **`start.bat`**); your browser opens **http://localhost:8301/**.
+3. On the first start the page asks you to **create the administrator account** (only possible on this computer) and
+   shows whether FFmpeg, Pillow and MP4Box are present; then you set up two-factor sign-in.
+4. Add your library folders and inbox folder under **Settings → Folders & browsing**.
+
+Accounts, settings and logs are in the `data\` folder inside the program folder.
+
+**Updating**: when there is a new version, the account menu says so. One click in **Settings → Update** downloads it,
+checks it against the SHA-256 GitHub publishes, swaps it in and restarts; if the new version does not start within
+90 seconds, the previous one is put back. `data\` and installed AI packages are left alone. (Extracting the new zip
+over the same folder by hand works too.)
+
+Frame timing repair (optional) also needs GPAC (`winget install GPAC.GPAC`); the AI features install with one click
+in **Settings → AI features** (section 3). Sections 1 and 2 below install Python and the rest yourself; the installer
+and the portable package do not need them.
 
 ### 1. Basic install
 
@@ -204,14 +235,14 @@ npm run build
 cd ..
 ```
 
-Before the first start, set the administrator password (if you do not, a random one is generated and written to the log file in `data\logs\`):
+Start it:
 
 ```bat
-set VAM_ADMIN_PASSWORD=your-password
 start.bat
 ```
 
-Then open **http://localhost:8301/** and sign in as `admin`. To switch the interface to English, open the account menu at the top right and choose **English** under 語言 (Language). Then add your library folders and inbox folder under **Settings → Folders & browsing**.
+Your browser opens **http://localhost:8301/**. On the first start the page asks you to create the administrator account
+(only possible on this computer; you can also set `set VAM_ADMIN_PASSWORD=…` before starting), then to set up two-factor sign-in. To switch the interface to English, open the account menu at the top right and choose **English** under 語言 (Language). Then add your library folders and inbox folder under **Settings → Folders & browsing**.
 
 ### 2. Recommended and optional components
 
@@ -235,8 +266,15 @@ These need far more space and hardware than anything else, so check you want the
 
 - about **10 GB** of disk (the GPU build of PyTorch alone is 7.5 GB)
 - an **NVIDIA graphics card** (GTX 16 / RTX 20 series or newer) with driver 580 or newer (the packages use CUDA 13); CUDA and cuDNN are installed by pip, nothing separate to install
-- on Windows, `insightface` has no prebuilt package and is compiled during installation, so install
-  [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) first (select "Desktop development with C++")
+
+**With the installer or the portable package**: click "Install AI features" in **Settings → AI features** (administrators).
+It checks the graphics card, driver and disk space first, then downloads the packages and the person detection model
+(checked against its SHA-256); the full log is in `data\logs\`. When it is done, click "Restart VAM".
+`insightface` comes precompiled, so no C++ Build Tools are needed.
+
+**If you installed Python yourself**: the same button works, or run the command below. On Windows, `insightface` has no
+prebuilt package and is compiled during installation, so install
+[Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) first (select "Desktop development with C++").
 
 ```bat
 pip install -r backend/requirements-ai.txt
@@ -245,7 +283,7 @@ pip install -r backend/requirements-ai.txt
 **Face recognition**: ready once the packages are installed. The first use downloads insightface's `buffalo_l` model (about 300 MB).
 Note: that model is licensed **for non-commercial research only**; please check [insightface's license terms](https://github.com/deepinsight/insightface#license) before using it.
 
-**Person detection**: also needs a model file. Download `person_yolov8m-seg.pt` (about 55 MB) from
+**Person detection**: also needs a model file (downloaded for you by Settings → AI features). By hand: download `person_yolov8m-seg.pt` (about 55 MB) from
 [Bingsu/adetailer](https://huggingface.co/Bingsu/adetailer/blob/main/person_yolov8m-seg.pt)
 on Hugging Face and put it at:
 
@@ -254,6 +292,47 @@ data\models\person_yolov8m-seg.pt
 ```
 
 After restarting VAM, a person's photo tab offers **Detect people** and the **No person** filter.
+
+### 4. Installing with Docker (Linux hosts, NAS)
+
+On a Linux host or a NAS that runs Docker you can use Docker instead, and skip installing Python, FFmpeg and Node. The image
+contains FFmpeg 8 (with NVIDIA hardware encoding), MP4Box for frame-timing repair and Pillow, and the web interface is built along with it.
+
+```sh
+git clone https://github.com/lawlint312/Video-Archive-Manager.git
+cd Video-Archive-Manager
+# edit docker-compose.yml first: replace /path/to/... with your library and inbox folders, and set TZ, PUID, PGID
+docker compose up -d --build
+docker compose logs vam        # the administrator password made on first start is here
+```
+
+Open **http://<this host>:8301/** and sign in.
+
+**Adding a folder (library root or inbox — the same three steps each time)**: the container only sees the folders mapped
+in `docker-compose.yml`, so add it there first, then in Settings.
+
+1. Add a line under `volumes:` in `docker-compose.yml`: the left of the colon is the folder on the host, the right is its path
+   inside the container (your choice, under `/media/`).
+   ```yaml
+       volumes:
+         - D:/VAM:/media/vam               # Windows (Docker Desktop): write forward slashes
+         - /mnt/nas/videos:/media/videos   # Linux host, NAS
+   ```
+2. Run `docker compose up -d` to apply it (the container is recreated; your data is in `./data` and stays).
+3. In **Settings → Folders & browsing**, enter the path on the **right of the colon** (`/media/vam`), not `D:\VAM`.
+   If you enter the host path, the settings page tells you what to change.
+
+- **File owner**: files VAM writes into your library (filed videos, conversions, `person_info.json`) belong to the account
+  given by `PUID` / `PGID`. Set them to the account that owns those files (`id -u` and `id -g` on the host).
+- **NAS**: mount it on the host and map it into the container, or let Docker mount it with the CIFS volume example at the bottom of `docker-compose.yml`.
+- **NVIDIA GPU**: install the NVIDIA Container Toolkit and uncomment the `deploy:` block in `docker-compose.yml`.
+- **AI features**: change `target: base` to `target: ai` (an image of about 12 GB; an NVIDIA GPU is recommended, with the `deploy:` section uncommented).
+- **HTTPS**: use your own reverse proxy. If it runs in another container, set `VAM_TRUSTED_PROXIES` (see Environment variables below).
+- **Data**: `./data` holds the databases, accounts and face index — back it up. `./cache` is thumbnails and can be deleted at any time.
+
+> **On Windows and Mac, use the regular install above, not Docker Desktop.** Docker Desktop makes every connection appear to come from
+> the same internal address, so VAM cannot tell people apart: "LAN only" lets everyone in, and sign-in throttling becomes one shared
+> counter for everybody. That is fine on your own network, but do not expose it to the internet.
 
 ### Folder layout
 
@@ -288,6 +367,7 @@ More detail in `README-startup.txt` (in Chinese).
 | `VAM_DATA_DIR` | `data\` | Databases and logs |
 | `VAM_CACHE_DIR` | `cache\thumbs\` | Thumbnail cache (safe to delete at any time; it grows back) |
 | `VAM_SESSION_DAYS` | `7` | How many days a sign-in lasts |
+| `VAM_TRUSTED_PROXIES` | empty | Reverse proxies to trust besides this machine (for example `172.16.0.0/12`, comma-separated). Only needed when the proxy runs in another Docker container |
 
 ### Tests
 

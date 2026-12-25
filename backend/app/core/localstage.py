@@ -36,6 +36,7 @@ import contextlib
 import logging
 import ntpath
 import os
+import posixpath
 import shutil
 import threading
 import uuid
@@ -55,12 +56,54 @@ class Stopped(Exception):
     """The copy was stopped; the partial copy is gone."""
 
 
+# Network filesystems as Linux names them in /proc/self/mountinfo. In the
+# Docker image a NAS arrives as a mount (a CIFS/NFS volume, or a folder the
+# host mounted and bound in) — the path itself is just `/media/nas/…`, so
+# only the mount table can say it is on the network. Docker Desktop's own
+# sharing of the Windows disks (9p, grpcfuse, virtiofs) is a local disk.
+_NET_FS = {"cifs", "smb3", "smbfs", "nfs", "nfs4", "afpfs", "davfs",
+           "fuse.sshfs", "fuse.rclone"}
+MOUNTINFO = "/proc/self/mountinfo"
+
+
+def _mounts():
+    """[(mount point, fstype)], longest first. Read each time: the table is
+    small, and a NAS mounted after start-up must count."""
+    out = []
+    try:
+        with open(MOUNTINFO, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                left, _, right = line.partition(" - ")
+                parts, fs = left.split(), right.split()
+                if len(parts) > 4 and fs:
+                    point = parts[4].replace("\\040", " ").replace("\\011", "\t")
+                    out.append((point, fs[0]))
+    except OSError:
+        return []
+    out.sort(key=lambda m: len(m[0]), reverse=True)
+    return out
+
+
+def _mount_of(p):
+    """The (mount point, fstype) that holds `p` — by path, nothing opened."""
+    s = posixpath.normpath(str(p))
+    for point, fs in _mounts():
+        if s == point or s.startswith(point.rstrip("/") + "/"):
+            return point, fs
+    return "/", ""
+
+
 def _volume(p) -> str:
+    if os.name != "nt" and not str(p).startswith(("\\\\", "//")):
+        return _mount_of(p)[0]
     return ntpath.splitdrive(str(p).replace("/", "\\"))[0].lower()
 
 
 def is_remote(p) -> bool:
-    """A network path: UNC, or a drive letter mapped to a share."""
+    """A network path: UNC, or a drive letter mapped to a share; on Linux a
+    path on a network mount."""
+    if os.name != "nt" and str(p).startswith("/") and not str(p).startswith("//"):
+        return _mount_of(p)[1] in _NET_FS
     s = str(p).replace("/", "\\")
     if s.startswith("\\\\"):
         return True

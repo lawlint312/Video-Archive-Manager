@@ -8,7 +8,9 @@ Run:  python -m pytest tests/ -q        (from backend/)
       python tests/test_same_volume.py
 """
 import _tmpdata  # noqa: F401  (first: never the real data/ or cache/)
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -28,6 +30,19 @@ CASES = [
     (r"\\host-a\share\a", r"\\host-b\share\b", False),   # different servers
     (r"C:\a", r"D:\b", False),
 ]
+
+
+if os.name != "nt":
+    # Linux (the Docker image): every path starts at `/`, so the drive says
+    # nothing — the device of the nearest existing folder does. /proc is a
+    # filesystem of its own on every Linux; a folder that does not exist yet
+    # (a merge target) counts as the disk it would be created on.
+    _T = tempfile.mkdtemp()
+    CASES = [
+        (_T, tempfile.gettempdir(), True),
+        (os.path.join(_T, "not", "yet"), _T, True),
+        (_T, "/proc", False),
+    ]
 
 
 def run():

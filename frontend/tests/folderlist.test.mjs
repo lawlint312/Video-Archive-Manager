@@ -62,5 +62,22 @@ check('join under a drive root', joinFolder('D:\\', 'JAV'), 'D:\\JAV')
 check('join under a share', joinFolder(NAS, 'JAV'), `${NAS}\\JAV`)
 check('join from the drive list', joinFolder('', 'D:\\'), 'D:\\')
 
+// Linux paths: the server in a Docker container. Slashes stay slashes and
+// case matters (two folders, as on the Linux filesystem).
+check('linux: case matters', folderKey('/media/JAV') === folderKey('/media/jav'), false)
+check('linux: trailing slash does not', folderKey('/media/JAV/'), '/media/JAV')
+check('linux: root stays a root', [folderKey('/'), cleanFolder('/')], ['/', '/'])
+check('linux: slashes are not turned into backslashes', cleanFolder('/media/JAV/'), '/media/JAV')
+check('linux: parent', parentFolder('/media/JAV/a'), '/media/JAV')
+check('linux: parent of a top folder is /', parentFolder('/media'), '/')
+check('linux: / goes to the list of roots', parentFolder('/'), '')
+check('linux: join under /', joinFolder('/', 'media'), '/media')
+check('linux: join deeper', joinFolder('/media/', 'JAV'), '/media/JAV')
+check('linux: join from the root list', joinFolder('', '/'), '/')
+check('linux: start places', startPlaces(['/media/JAV', '/media/SM', '/downloads']),
+  ['/media', '/'])
+check('a UNC path typed with slashes is still Windows',
+  folderKey('//host/share/JAV'), folderKey('\\\\host\\share\\JAV'))
+
 console.log(failed ? `\n${failed} failed` : '\nall passed')
 process.exit(failed ? 1 : 0)

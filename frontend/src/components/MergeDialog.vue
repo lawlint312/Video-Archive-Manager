@@ -123,7 +123,7 @@ onMounted(buildPlan)
             <div class="rlab">{{ t('重命名清單') }}</div>
             <template v-for="g in plan" :key="g.src">
               <div v-for="p in g.plan.filter(x => x.action === 'rename')" :key="p.src" class="rrow">
-                {{ p.name }} → {{ p.dst.split('\\').pop() }}
+                {{ p.name }} → {{ p.dst.split(/[\\/]/).pop() }}
               </div>
             </template>
           </div>

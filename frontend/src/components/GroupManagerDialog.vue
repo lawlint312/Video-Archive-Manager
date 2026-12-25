@@ -7,6 +7,10 @@ import { RATIOS, RATIO_KEYS, HOME_SHAPES, HOME_KEYS, usesFolderPoster, viewOf,
 import Icon from './Icon.vue'
 import { t } from '../i18n'
 
+const props = defineProps({
+  // 'conflicts' = open on the characters whose roots disagree (sidebar notice)
+  focus: { type: String, default: '' },
+})
 const emit = defineEmits(['close', 'saved'])
 
 const order = ref([])          // group names, in display order
@@ -18,12 +22,42 @@ const search = ref('')
 const loading = ref(true)
 const error = ref('')
 
-// character → group (''= 未分類), derived from groups
+// character → group, '' = 未分類, AUTO = no manual entry: the archive root's
+// default category applies (backend core/rootgroups.py)
+const AUTO = '*'
 const assign = ref({})
+const defaults = ref({})       // { char: group } — the root's default
+const conflicts = ref({})      // { char: [{root, group}] } — roots that disagree
+const chosenUnsorted = new Set()   // stored as "put in 未分類 by hand"
+const touched = new Set()          // rows changed in this dialog
+const renames = ref({})        // { name when opened: current name }
+const deleted = ref([])        // groups deleted in this dialog
+const onlyConflicts = ref(props.focus === 'conflicts')
+
+// a default named by a group renamed or deleted in this dialog
+function shownGroup(g) {
+  const cur = renames.value[g] || g
+  return deleted.value.includes(cur) ? '' : cur
+}
+function autoLabel(c) {
+  if (conflicts.value[c])
+    return t('⚠ 根目錄的預設不一致：{list}',
+             { list: conflicts.value[c].map(o => shownGroup(o.group) || t('未分類')).join('／') })
+  return t('依根目錄預設（{name}）', { name: shownGroup(defaults.value[c]) || t('未分類') })
+}
+const hasAuto = c => !!(defaults.value[c] || conflicts.value[c])
+const isConflict = c => !!conflicts.value[c] && assign.value[c] === AUTO
+const conflictCount = computed(() => chars.value.filter(isConflict).length)
+function conflictTip(c) {
+  return conflicts.value[c]
+    .map(o => o.root + ' → ' + (shownGroup(o.group) || t('未分類'))).join('\n')
+}
 
 const filteredChars = computed(() => {
   const q = search.value.trim().toLowerCase()
-  return q ? chars.value.filter(c => c.toLowerCase().includes(q)) : chars.value
+  let list = q ? chars.value.filter(c => c.toLowerCase().includes(q)) : chars.value
+  if (onlyConflicts.value) list = list.filter(isConflict)
+  return list
 })
 
 // ── per-group display settings ────────────────────────────────────────────
@@ -67,13 +101,21 @@ async function load() {
   try {
     const [g, c] = await Promise.all([api('/api/groups'), api('/api/characters')])
     order.value = g.order || []
-    groups.value = g.groups || {}
+    // the stored lists, not the drawn ones: saving the drawn ones would turn
+    // every root default into a manual choice (groups.js)
+    groups.value = g.manual || g.groups || {}
     view.value = g.view || {}
+    defaults.value = g.defaults || {}
+    conflicts.value = g.conflicts || {}
+    for (const n of g.unsorted || []) chosenUnsorted.add(n)
     chars.value = (c.characters || []).map(x => x.name)
     const a = {}
+    for (const n of chars.value)
+      a[n] = (hasAuto(n) && !chosenUnsorted.has(n)) ? AUTO : ''
     for (const [gn, members] of Object.entries(groups.value))
       for (const m of members) a[m] = gn
     assign.value = a
+    if (!conflictCount.value) onlyConflicts.value = false
     if (order.value.length) selected.value = order.value[0]
   } catch (e) {
     error.value = t('載入失敗：') + errText(e)
@@ -110,19 +152,28 @@ function renameGroup() {
     delete view.value[old]
   }
   for (const [c, g] of Object.entries(assign.value)) if (g === old) assign.value[c] = n
+  // so the roots whose default was the old name follow it (sent on save)
+  const orig = Object.keys(renames.value).find(k => renames.value[k] === old)
+  renames.value = { ...renames.value, [orig || old]: n }
   selected.value = n
 }
 
 function deleteGroup() {
   if (!selected.value) return
   const g = selected.value
-  const members = groups.value[g] || []
+  const members = Object.keys(assign.value).filter(c => assign.value[c] === g)
+  const viaRoot = Object.keys(assign.value).filter(c =>
+    assign.value[c] === AUTO && shownGroup(defaults.value[c]) === g)
   let msg = t('刪除分類「{name}」？', { name: g })
   if (members.length) msg += '\n\n' + t('此分類下的 {n} 個角色將移至「未分類」', { n: members.length })
+  if (viaRoot.length)
+    msg += '\n\n' + t('以它為預設分類的歸檔根目錄會改成「不指定」，依預設放在這裡的 {n} 個角色也回到「未分類」',
+                         { n: viaRoot.length })
   if (!confirm(msg)) return
   order.value.splice(order.value.indexOf(g), 1)
   delete groups.value[g]
-  for (const [c, gg] of Object.entries(assign.value)) if (gg === g) assign.value[c] = ''
+  deleted.value = [...deleted.value, g]
+  for (const c of members) assign.value[c] = hasAuto(c) ? AUTO : ''
   selected.value = order.value[0] || null
 }
 
@@ -140,14 +191,20 @@ async function save() {
   // rebuild groups from the assignment map
   const out = {}
   for (const g of order.value) out[g] = []
+  const unsorted = []
   for (const [c, g] of Object.entries(assign.value)) {
-    if (g && out[g]) out[g].push(c)
+    if (g && g !== AUTO && out[g]) out[g].push(c)
+    // 未分類 is remembered only where it means something: where a root's
+    // default would otherwise apply, or where it was chosen (now or before)
+    else if (g === '' && (hasAuto(c) || chosenUnsorted.has(c) || touched.has(c)))
+      unsorted.push(c)
   }
   try {
     const d = await api('/api/groups', {
       method: 'POST',
       body: JSON.stringify({ groups: out, order: order.value,
-                             view: packView(view.value) }),
+                             view: packView(view.value), unsorted,
+                             renames: renames.value }),
     })
     // Push straight into the shared state as well as remounting the sidebar:
     // App.vue reads it to decide which tabs to draw, and the character the
@@ -248,10 +305,15 @@ onMounted(load)
         <div class="right">
           <div class="lab">{{ t('角色指派') }}</div>
           <input v-model="search" :placeholder="t('搜尋角色…')" />
+          <label v-if="conflictCount || onlyConflicts" class="ck conflictck">
+            <input v-model="onlyConflicts" type="checkbox" />
+            <Icon name="warn" :size="12" />
+            {{ t('只看根目錄預設分類不一致的（{n}）', { n: conflictCount }) }}</label>
           <div class="clist">
-            <div v-for="c in filteredChars" :key="c" class="crow">
-              <span class="cname" :title="c">{{ c }}</span>
-              <select v-model="assign[c]">
+            <div v-for="c in filteredChars" :key="c" class="crow" :class="{ conflict: isConflict(c) }">
+              <span class="cname" :title="conflicts[c] ? conflictTip(c) : c">{{ c }}</span>
+              <select v-model="assign[c]" @change="touched.add(c)">
+                <option v-if="hasAuto(c)" :value="AUTO">{{ autoLabel(c) }}</option>
                 <option value="">{{ t('未分類') }}</option>
                 <option v-for="g in order" :key="g" :value="g">{{ g }}</option>
               </select>
@@ -312,6 +374,9 @@ onMounted(load)
 .clist { flex: 1; overflow-y: auto; margin-top: 8px; background: var(--bg);
   border: 1px solid #404058; border-radius: 6px; padding: 4px; }
 .crow { display: flex; align-items: center; gap: 10px; padding: 4px 8px; }
+.crow.conflict { background: #f9e2af14; border-radius: 6px; }
+.crow.conflict .cname { color: #f9e2af; }
+.conflictck { color: #f9e2af; margin: 6px 0 2px; }
 .cname { flex: 1; font-size: 12px; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
 select { background: var(--card); color: var(--text); border: 1px solid #555;

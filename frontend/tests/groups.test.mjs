@@ -73,5 +73,45 @@ console.log('\ncorrupt storage does not break startup')
   check('and rejects the wrong shape too', fresh2.isOpen('JAV'), false)
 }
 
+// A root's default category (backend core/rootgroups.py): the drawn
+// `groups` include characters placed by a default, the stored `manual` does
+// not. Moving one character must be built from `manual`, or every default
+// would be frozen into a manual choice.
+console.log('\nmoving a character with root defaults in play')
+{
+  const data = {
+    order: ['JAV', '亞洲'],
+    groups: { JAV: ['a1', 'auto1', 'auto2'], 亞洲: ['b1'] },   // drawn
+    manual: { JAV: ['a1'], 亞洲: ['b1'] },                     // stored
+    unsorted: ['kept'],
+    conflicts: { both: [{ root: 'E:\\JAV', group: 'JAV' }, { root: 'F:\\SM', group: '亞洲' }],
+                 settled: [{ root: 'E:\\JAV', group: 'JAV' }, { root: 'F:\\SM', group: '亞洲' }],
+                 chosen: [{ root: 'E:\\JAV', group: 'JAV' }, { root: 'F:\\SM', group: '亞洲' }] },
+  }
+  data.manual.JAV.push('settled')
+  data.unsorted.push('chosen')
+  const into = G.moveBody('b1', 'JAV', data)
+  check('into a category: built from the stored lists, defaults not frozen in',
+        into.groups, { JAV: ['a1', 'settled', 'b1'], 亞洲: [] })
+  check('…and keeps the 未分類 choices', into.unsorted, ['kept', 'chosen'])
+  const out = G.moveBody('a1', '', data)
+  check('to 未分類: out of every category', out.groups, { JAV: ['settled'], 亞洲: ['b1'] })
+  check('…and remembered, so the root default leaves it there',
+        out.unsorted, ['kept', 'chosen', 'a1'])
+  const back = G.moveBody('kept', null, data)
+  check('back to the default: no manual entry, no 未分類 choice', back.unsorted, ['chosen'])
+  check('…and in no category', Object.values(back.groups).flat().includes('kept'), false)
+  check('conflicts still open: not placed by hand, not chosen 未分類',
+        G.openConflicts(data), ['both'])
+}
+
+console.log('\nan older server (no manual field)')
+{
+  G.applyGroups({ groups: { JAV: ['x'] }, order: ['JAV'] })
+  check('everything counts as manual', G.groupData.manual, { JAV: ['x'] })
+  check('no defaults, no conflicts', [G.groupData.defaults, G.groupData.conflicts, G.groupData.auto],
+        [{}, {}, []])
+}
+
 console.log(failed ? `\nFAIL (${failed})` : '\nPASS')
 process.exit(failed ? 1 : 0)

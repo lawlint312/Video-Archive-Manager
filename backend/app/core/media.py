@@ -21,7 +21,10 @@ log = logging.getLogger("vam")
 
 VIDEO_EXT = {'.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.m4v',
              '.ts', '.webm', '.rmvb', '.mpg', '.mpeg', '.3gp'}
-IMAGE_EXT = {'.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.tiff', '.tif'}
+# `.jfif` is a JPEG under another name — what Windows and some browsers save
+# downloaded images as. A folder of 41 of them showed nothing (2026-11-23):
+# every one began FF D8 FF E0 "JFIF", the extension was simply not listed.
+IMAGE_EXT = {'.jpg', '.jpeg', '.jfif', '.png', '.webp', '.gif', '.bmp', '.tiff', '.tif'}
 
 # ffmpeg/ffprobe must be on PATH (installed in the Docker image, or locally in dev)
 SUBPROCESS_FLAGS = (subprocess.CREATE_NO_WINDOW
@@ -641,6 +644,9 @@ def list_characters(roots: List[Path]) -> List[dict]:
             paths = sorted(paths)
             vols = [(Path(p).drive or str(Path(p).anchor)) for p in paths]
             one_volume = len(set(v.lower() for v in vols)) == 1
+            if os.name != "nt" and one_volume:
+                # every Linux path starts at `/`: ask the filesystem
+                one_volume = all(same_volume(paths[0], p) for p in paths[1:])
             # Two folders on the same NAS share used to render as
             # "\\host\share+\\host\share", which reads as a cross-drive split
             # when it is nothing of the sort. Name the roots instead.
@@ -821,10 +827,19 @@ def move_with_progress(src: Path, dst: Path, progress_cb,
                        chunk: int = 4 << 20) -> None:
     """Move src → dst reporting byte-level progress.
     Same filesystem: instant rename. Cross-drive: chunked copy + delete source.
+
+    Never over an existing file: FileExistsError, and both files are left as
+    they were. Callers pick a free name first, but this is the last line. On
+    Windows `rename` refuses an existing target — and the copy below then
+    used to open it with "wb" and write over it. On Linux (the Docker image)
+    `rename` replaces the target without a word.
     """
+    import errno
     import time
     dst.parent.mkdir(parents=True, exist_ok=True)
     size = src.stat().st_size
+    if os.path.lexists(dst):
+        raise FileExistsError(errno.EEXIST, "目的地已有同名檔案", str(dst))
     try:
         src.rename(dst)                       # same volume → instant
         progress_cb(size, size, 0.0)
@@ -839,7 +854,15 @@ def move_with_progress(src: Path, dst: Path, progress_cb,
     from .. import jobs
     jobs.writing(src, dst)
     try:
-        with open(src, 'rb') as fsrc, open(dst, 'wb') as fdst:
+        # "xb", not "wb": a file that appeared since the check above is
+        # someone else's. Opened before the `try` that deletes a partial copy
+        # on failure, so that one is never taken for ours.
+        fdst = open(dst, 'xb')
+    except BaseException:
+        jobs.wrote(dst)
+        raise
+    try:
+        with open(src, 'rb') as fsrc, fdst:
             while True:
                 buf = fsrc.read(chunk)
                 if not buf:
@@ -874,9 +897,20 @@ def same_volume(a: Path, b: Path) -> bool:
         da, db = Path(a).drive.lower(), Path(b).drive.lower()
         if da and db:
             return da == db
+        if os.name != "nt":
+            # Linux has one `/` for every disk and mount, so the anchor says
+            # nothing; the device of the nearest folder that exists does.
+            return _device(a) == _device(b)
         return Path(a).anchor.lower() == Path(b).anchor.lower()
     except Exception:
         return False
+
+
+def _device(p) -> int:
+    p = Path(p)
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    return p.stat().st_dev
 
 
 # ── notes ────────────────────────────────────────────────────────────────────
@@ -1352,6 +1386,8 @@ def save_person_info(folder: Path, info: dict):
     folder.mkdir(parents=True, exist_ok=True)
     with open(folder / 'person_info.json', 'w', encoding='utf-8') as f:
         json.dump(info, f, ensure_ascii=False, indent=2)
+    from . import charinfo          # not at the top: it imports this module
+    charinfo.forget(folder)
 
 
 # ffmpeg's own log-deduplication marker. It is never the error, and because

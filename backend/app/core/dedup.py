@@ -16,7 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, List, Optional, Callable, Dict, Tuple
 
-from . import scancount
+from . import charinfo, scancount
 from .checkcache import MISS, Store
 from .media import (scan_videos_with_stat, probe_video, probe_video_codec,
                     COLOUR_FIX, SUBPROCESS_FLAGS, demux_fix)
@@ -254,6 +254,7 @@ def _merge_person_info(src_file: Path, dst_file: Path):
     out["notes"] = "\n".join(dict.fromkeys(notes))
     dst_file.write_text(json.dumps(out, ensure_ascii=False, indent=2),
                         encoding="utf-8")
+    charinfo.forget(dst_file.parent)
     src_file.unlink()
 
 

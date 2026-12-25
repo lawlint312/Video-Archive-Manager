@@ -45,6 +45,19 @@ def verify_password(hashed: str, pw: str) -> bool:
         return False
 
 
+# What a sign-in with an unknown name is checked against. Without it the
+# answer came back in 11 ms instead of 50 (measured 2026-12-25): the same
+# "invalid credentials", but the clock said which accounts exist.
+_NOBODY = _ph.hash(secrets.token_urlsafe(16))
+
+
+def check_login(username: str, password: str) -> tuple:
+    """`(account or None, password is right)`, in the same time either way."""
+    user = get_user_by_name(username)
+    ok = verify_password(user["password_hash"] if user else _NOBODY, password)
+    return user, bool(user) and ok
+
+
 # ── users ────────────────────────────────────────────────────────────────────
 
 def create_user(username: str, password: str, role: str = "viewer") -> int:
@@ -360,6 +373,16 @@ def destroy_session(token: str):
         conn.commit()
     finally:
         conn.close()
+
+
+def prune_sessions(conn) -> int:
+    """Remove sessions `user_for_token` no longer accepts, by the same rule."""
+    now = datetime.now(timezone.utc)
+    cur = conn.execute(
+        "DELETE FROM sessions WHERE expires_at <= ? OR created_at <= ?",
+        (now.isoformat(), (now - timedelta(days=SESSION_DAYS)).isoformat()))
+    conn.commit()
+    return cur.rowcount
 
 
 def user_for_token(token: str) -> Optional[dict]:

@@ -18,8 +18,34 @@ const props = defineProps({
   defaultRoot: { type: String, default: null },
   // every configured folder, both lists: where the browser offers to start
   allPaths: { type: Array, default: () => [] },
+  // archive only: the categories a root can default to (null = no picker),
+  // and {root: category} — backend core/rootgroups.py
+  groupOptions: { type: Array, default: null },
+  rootGroups: { type: Object, default: () => ({}) },
 })
-const emit = defineEmits(['update:modelValue'])
+const emit = defineEmits(['update:modelValue', 'update:rootGroups'])
+
+// looked up by folderKey, so a trailing slash or another case still finds it
+function groupFor(p) {
+  const k = folderKey(p)
+  for (const [r, g] of Object.entries(props.rootGroups || {}))
+    if (folderKey(r) === k) return g
+  return ''
+}
+function setGroup(p, g) {
+  const k = folderKey(p)
+  const out = {}
+  for (const [r, v] of Object.entries(props.rootGroups || {}))
+    if (folderKey(r) !== k) out[r] = v
+  if (g) out[p] = g
+  emit('update:rootGroups', out)
+}
+// a default naming a category that no longer exists is shown, not dropped
+// silently: the server ignores it, and the row should say so
+const missingGroup = p => {
+  const g = groupFor(p)
+  return g && props.groupOptions && !props.groupOptions.includes(g) ? g : ''
+}
 
 const typed = ref('')
 const note = ref('')
@@ -162,8 +188,21 @@ function inList(p) { return list.value.some(x => folderKey(x) === folderKey(p)) 
             {{ stateOf(p).error === 'timeout' ? t('沒有回應')
                : t('無法存取：{msg}', { msg: stateOf(p).error }) }}
           </span>
+          <!-- the Docker version sees only folders mapped into the container -->
+          <div v-if="stateOf(p) && stateOf(p).windows_path" class="whint">
+            {{ t('VAM 在 Docker 容器裡執行，看不到 Windows 的路徑。請先在 docker-compose.yml 的 volumes 把這個資料夾對應進容器（例如 D:/VAM:/media/vam），重新啟動容器後，這裡改填容器裡的路徑（/media/vam）。') }}
+          </div>
         </div>
       </div>
+      <!-- default category: picked from the list, never matched by name -->
+      <select v-if="groupOptions" class="rgroup" :value="groupFor(p)"
+              :title="t('這個根目錄裡沒有手動指定分類的角色，自動歸進這個分類')"
+              @change="setGroup(p, $event.target.value)">
+        <option value="">{{ t('預設分類：不指定') }}</option>
+        <option v-if="missingGroup(p)" :value="missingGroup(p)">
+          {{ t('{name}（分類已不存在）', { name: missingGroup(p) }) }}</option>
+        <option v-for="g in groupOptions" :key="g" :value="g">{{ g }}</option>
+      </select>
       <div class="acts">
         <template v-if="ordered">
           <button class="ib" :title="t('上移')" :disabled="i === 0" @click="set(moveFolder(list, i, -1))">
@@ -237,7 +276,9 @@ function inList(p) { return list.value.some(x => folderKey(x) === folderKey(p)) 
 .pstat { font-size: 11px; color: var(--dim); margin-top: 2px; }
 .ok { color: #a6e3a1; }
 .bad { color: var(--danger); }
+.whint { margin-top: 4px; line-height: 1.6; color: var(--dim); }
 .acts { display: flex; gap: 2px; flex: 0 0 auto; }
+.rgroup { flex: 0 1 150px; min-width: 0; font-size: 12px; }
 .ib { background: none; border: none; color: var(--dim); padding: 4px; border-radius: 6px;
   cursor: pointer; display: inline-flex; }
 .ib:hover:not(:disabled) { background: #ffffff14; color: var(--text); }

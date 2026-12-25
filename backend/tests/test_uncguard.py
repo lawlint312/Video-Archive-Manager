@@ -111,8 +111,12 @@ def test_gate():
                         (r"\\.\pipe\x", False),
                         (r"E:\Other\a.mp4", False),
                         ("relative\\a.mp4", False),
-                        (r"\\NAS\SHARE\JAV\a\b.mp4", True),
-                        (r"d:\media\x.mp4", True)):
+                        # under a root: another case of the share and
+                        # the drive is the same folder on Windows. On Linux
+                        # (Docker) neither spelling names a folder at all,
+                        # and a root there is a plain `/media/…` path.
+                        *(((r"\\NAS\SHARE\JAV\a\b.mp4", True),
+                           (r"d:\media\x.mp4", True)) if os.name == "nt" else ())):
             resolved.clear()
             got = ok(Path(p))
             touched = bool(resolved)

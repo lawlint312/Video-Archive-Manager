@@ -19,6 +19,7 @@ Run:  python tests/test_rootprobe.py      (from backend/)
 import _tmpdata  # noqa: F401  (first: never the real data/ or cache/)
 import asyncio
 import inspect
+import os
 import pathlib
 import sys
 import threading
@@ -60,7 +61,8 @@ def main_test():
     pathlib.Path.resolve = fake_resolve
     saved_user = auth.current_user
     try:
-        roots = [r"X:\A", r"X:\B", r"\\nas\share\Sleepy", r"X:\D"]
+        roots = ([r"X:\A", r"X:\B", r"\\nas\share\Sleepy", r"X:\D"] if os.name == "nt"
+                 else ["/x/A", "/x/B", "/nas/share/Sleepy", "/x/D"])
         out = []
         th = threading.Thread(target=lambda: out.append(settings._resolve_list(roots)))
         th.start()

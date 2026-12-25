@@ -160,7 +160,7 @@ VAM 以 **「角色（Person）」** 為主要的資料整理核心。
 
 # 安裝與執行
 
-目前在 **Windows 10／11** 上開發與使用，啟動腳本是 `.bat`。後端是 Python，理論上也能在 Linux／macOS 執行，但沒有測試過。
+目前在 **Windows 10／11** 上開發與使用，啟動腳本是 `.bat`。**Windows 最簡單的方式是安裝程式或免安裝版**（見下方第 0 節），不必另外安裝任何東西。**Linux 主機與 NAS 請用 Docker**（見下方第 4 節），已在 Linux 容器裡跑過全部測試；直接裝在 Linux／macOS 上沒有測試過。
 
 安裝分三層，**只有第一層是必要的**。缺少的選用元件不會讓 VAM 壞掉：對應的功能會在介面上說明缺了什麼。
 
@@ -174,6 +174,32 @@ VAM 以 **「角色（Person）」** 為主要的資料整理核心。
 | 人臉辨識 | `requirements-ai.txt`、NVIDIA GPU | 3. AI |
 | 人物偵測 | `requirements-ai.txt`、模型檔（GPU 選用） | 3. AI |
 
+### 0. Windows 安裝程式或免安裝版（最簡單）
+
+到 [GitHub Releases](https://github.com/lawlint312/Video-Archive-Manager/releases) 下載其中一個：
+
+- **`VAM-<版本>-windows-x64-setup.exe`**（約 70 MB）：安裝程式。裝在你自己的帳號底下，不需要系統管理員權限；
+  有開始功能表與桌面捷徑，可以選「登入 Windows 時自動在背景啟動」，在「新增或移除程式」裡解除安裝。
+- **`VAM-<版本>-windows-x64.zip`**（約 110 MB）：免安裝版，解壓縮就能用，不寫入系統的任何地方。
+
+兩者內容相同：Python、所有套件（含 Pillow）、FFmpeg 8 與建置好的網頁介面，**不必另外安裝任何東西**。
+這兩個檔案沒有程式碼簽章，第一次執行時 Windows 可能顯示「Windows 已保護您的電腦」：按「其他資訊」→「仍要執行」。
+
+1. 安裝程式照畫面裝；免安裝版在 zip 上按右鍵 →「全部解壓縮」，放到固定的位置（例如 `D:\VAM`），不要在壓縮檔裡直接執行。
+2. 從開始功能表打開 **Video Archive Manager**（免安裝版：點兩下 **`start.bat`**），瀏覽器會打開 **http://localhost:8301/**。
+3. 第一次啟動時，頁面會請你**建立管理員帳號**（只能在這台電腦上設定），並列出 FFmpeg、Pillow、MP4Box 有沒有裝好；
+   接著設定兩步驟驗證。
+4. 到 **設定 → 資料夾與瀏覽** 加入你的收藏根目錄與待分類資料夾。
+
+帳號、設定與記錄檔都在程式資料夾裡的 `data\`。
+
+**更新**：有新版本時，帳號選單會出現「有新版本」。到 **設定 → 更新** 按一下，VAM 會下載、比對 GitHub 公布的 SHA-256、
+換上新版並重新啟動；新版沒有在 90 秒內正常啟動，就自動換回原本的版本。`data\` 與已安裝的 AI 套件不會被動到。
+（也可以手動把新版 zip 解壓縮到同一個資料夾覆蓋。）
+
+影格時序修復（選用）另外需要 GPAC（`winget install GPAC.GPAC`）；AI 功能在 **設定 → AI 功能** 按一下安裝（見第 3 節）。
+下面第 1、2 節是自己安裝 Python 等元件的方式，用安裝程式或免安裝版就不需要。
+
 ### 1. 基本安裝
 
 先安裝三個程式（以 Windows 的 winget 為例，也可以到官網下載）：
@@ -185,7 +211,7 @@ winget install OpenJS.NodeJS.LTS
 ```
 
 裝完**重新開一個命令列視窗**，確認 `python --version`、`ffmpeg -version`、`node --version` 都有回應。
-FFmpeg 必須在 PATH 裡：剪輯、轉檔、縮圖表都是呼叫它完成的。有 NVIDIA 顯示卡時，轉檔會自動改用顯示卡編碼，不需要另外設定。
+FFmpeg 必須在 PATH 裡，版本要 8 以上：剪輯、轉檔、縮圖表都是呼叫它完成的。有 NVIDIA 顯示卡時，轉檔會自動改用顯示卡編碼，不需要另外設定。
 
 下載 VAM 並安裝 Python 套件：
 
@@ -204,14 +230,15 @@ npm run build
 cd ..
 ```
 
-第一次啟動前，設定管理員密碼（沒設的話會產生一組亂數密碼，寫在 `data\logs\` 的記錄檔裡）：
+啟動：
 
 ```bat
-set VAM_ADMIN_PASSWORD=你的密碼
 start.bat
 ```
 
-然後打開 **http://localhost:8301/**，用 `admin` 登入，到 **設定 → 資料夾與瀏覽** 加入你的收藏根目錄與待分類資料夾。
+瀏覽器會打開 **http://localhost:8301/**。第一次啟動時頁面會請你建立管理員帳號（只能在這台電腦上設定；
+也可以在啟動前用 `set VAM_ADMIN_PASSWORD=…` 指定），接著設定兩步驟驗證，
+再到 **設定 → 資料夾與瀏覽** 加入你的收藏根目錄與待分類資料夾。
 
 ### 2. 建議與選用元件
 
@@ -235,8 +262,13 @@ winget install GPAC.GPAC
 
 - 硬碟約 **10 GB**（PyTorch 的 GPU 版就佔 7.5 GB）
 - **NVIDIA 顯示卡**（GTX 16／RTX 20 系列或更新）與 580 版以上的驅動程式（套件使用 CUDA 13）；CUDA 與 cuDNN 由 pip 一併安裝，不必另外裝
-- Windows 上 `insightface` 沒有預先編譯好的版本，安裝時要編譯，需要先裝
-  [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)（勾選「使用 C++ 的桌面開發」）
+
+**用安裝程式或免安裝版的**：到 **設定 → AI 功能**（管理員）按「安裝 AI 功能」。它會先檢查顯示卡、驅動程式與硬碟空間，
+再下載套件與人物偵測模型（模型比對 SHA-256），過程的完整紀錄在 `data\logs\`；裝完按「重新啟動 VAM」即可。
+`insightface` 已預先編譯好，不需要 C++ Build Tools。
+
+**自己安裝 Python 的**：同一個按鈕也能用；或在命令列執行下面的指令。Windows 上 `insightface` 沒有預先編譯好的版本，
+安裝時要編譯，需要先裝 [Microsoft C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/)（勾選「使用 C++ 的桌面開發」）。
 
 ```bat
 pip install -r backend/requirements-ai.txt
@@ -245,7 +277,7 @@ pip install -r backend/requirements-ai.txt
 **人臉辨識**：裝完套件即可。第一次使用時會自動下載 insightface 的 `buffalo_l` 模型（約 300 MB）。
 注意：這個模型的授權**只限非商業研究用途**，使用前請自行確認 [insightface 的授權條款](https://github.com/deepinsight/insightface#license)。
 
-**人物偵測**：另外需要模型檔。從 Hugging Face 的
+**人物偵測**：另外需要模型檔（用 設定 → AI 功能 安裝的會自動下載）。手動的話，從 Hugging Face 的
 [Bingsu/adetailer](https://huggingface.co/Bingsu/adetailer/blob/main/person_yolov8m-seg.pt)
 下載 `person_yolov8m-seg.pt`（約 55 MB），放到：
 
@@ -254,6 +286,45 @@ data\models\person_yolov8m-seg.pt
 ```
 
 重新啟動 VAM 後，到角色的照片頁就能使用「辨識人物」與「沒有人物」篩選。
+
+### 4. 用 Docker 安裝（Linux 主機、NAS）
+
+在 Linux 主機或支援 Docker 的 NAS 上，可以改用 Docker：不必自己裝 Python、FFmpeg、Node。映像檔內含 FFmpeg 8（有 NVIDIA 硬體編碼）、
+影格時序修復用的 MP4Box、Pillow，網頁介面也在建置時一併做好。
+
+```sh
+git clone https://github.com/lawlint312/Video-Archive-Manager.git
+cd Video-Archive-Manager
+# 先編輯 docker-compose.yml：把 /path/to/... 換成你的收藏與待分類資料夾，TZ、PUID、PGID 改成你的
+docker compose up -d --build
+docker compose logs vam        # 第一次啟動產生的管理員密碼在這裡
+```
+
+打開 **http://<這台主機>:8301/** 登入。
+
+**加入資料夾（收藏根目錄、待分類，每加一個都照這三步）**：容器只看得到 `docker-compose.yml` 對應進去的資料夾，
+所以要先在那裡加，再到設定裡填。
+
+1. 在 `docker-compose.yml` 的 `volumes:` 加一行：冒號左邊是主機上的資料夾，右邊是容器裡的路徑（自己取，放在 `/media/` 底下）。
+   ```yaml
+       volumes:
+         - D:/VAM:/media/vam               # Windows（Docker Desktop）：斜線寫 /
+         - /mnt/nas/videos:/media/videos   # Linux 主機、NAS
+   ```
+2. 執行 `docker compose up -d` 套用（容器會重建，資料在 `./data`，不會不見）。
+3. 到 **設定 → 資料夾與瀏覽** 填**冒號右邊**的路徑（`/media/vam`），不是 `D:\VAM`。填成主機路徑時，設定頁會提示改法。
+
+- **檔案擁有者**：VAM 寫進收藏資料夾的檔案（歸檔、轉檔、`person_info.json`）屬於 `PUID`／`PGID` 指定的帳號，
+  請設成擁有那些檔案的帳號（在主機上執行 `id -u`、`id -g`）。
+- **NAS**：在主機上掛好再對應進容器，或用 `docker-compose.yml` 最下面的 CIFS volume 範例讓 Docker 自己掛。
+- **NVIDIA 顯示卡**：裝好 NVIDIA Container Toolkit，取消 `docker-compose.yml` 裡 `deploy:` 那段的註解。
+- **AI 功能**：把 `target: base` 改成 `target: ai`（映像檔約 12 GB，建議有 NVIDIA 顯示卡，並取消 `deploy:` 那段的註解）。
+- **HTTPS**：用你自己的反向代理。代理跑在另一個容器時，設 `VAM_TRUSTED_PROXIES`（見下方環境變數）。
+- **資料**：`./data` 是資料庫、帳號與人臉索引，請備份；`./cache` 是縮圖，可以隨時刪除。
+
+> **Windows 與 Mac 請用上面的一般安裝，不要用 Docker Desktop。** Docker Desktop 會把每個連線的來源都變成同一個內部位址，
+> VAM 因此分不出誰是誰：「只接受區網連線」會放行所有人，登入失敗的節流也會變成所有人共用一個計數。只在自己的區網內使用的話沒有問題，
+> 但不要直接開放到網際網路上。
 
 ### 資料夾結構
 
@@ -288,6 +359,7 @@ data\models\person_yolov8m-seg.pt
 | `VAM_DATA_DIR` | `data\` | 資料庫、記錄檔 |
 | `VAM_CACHE_DIR` | `cache\thumbs\` | 縮圖快取（可以隨時刪除，會自己長回來） |
 | `VAM_SESSION_DAYS` | `7` | 登入有效天數 |
+| `VAM_TRUSTED_PROXIES` | 空的 | 除了本機之外，也相信哪些位址的反向代理（例如 `172.16.0.0/12`，用逗號分隔）。只有代理跑在另一個 Docker 容器時需要 |
 
 ### 測試
 

@@ -56,6 +56,11 @@ vam.example.com {
 		defer
 	}
 
+	# Text only — pages, scripts, JSON: Caddy's default list leaves video and
+	# pictures alone. The page's script is 912 KB and 309 KB compressed, the
+	# search index 2.5 MB: that is what a phone on mobile data waits for.
+	encode zstd gzip
+
 	# flush_interval -1: pass video bytes through as they arrive. /api/stream
 	# answers in 4 MB range chunks and buffering them here would only add delay.
 	reverse_proxy 127.0.0.1:8301 {

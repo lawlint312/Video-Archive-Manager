@@ -36,7 +36,11 @@ from pydantic import BaseModel
 
 from .config import (CACHE_DIR, DATA_DIR, INIT_ADMIN_USER, INIT_ADMIN_PASSWORD,
                      SESSION_COOKIE, SESSION_DAYS)
+from .core import charinfo
 from .core import localstage
+from .core import rootgroups
+from .core import firstrun
+from .core import aiinstall, relaunch, updater
 from .core import (media, dedup, imgdedup, faces, charstats, convert,
                    javdb, performers, searchindex, idolprofile,
                    contactsheet, cachelimit, clip, repair, shrink, pairs, reporthistory,
@@ -44,7 +48,7 @@ from .core import (media, dedup, imgdedup, faces, charstats, convert,
                    filetitle, costar, retime, iafd, photosimilar, backup, twofactor,
                    alerts, releasedate, decodecheck, nfo, dmm, avbase, catalog,
                    gfriends, dmmcover, shrinkstats, schedule, runlog)
-from . import db, auth, jobs, security, roles, settings as app_settings
+from . import bodylimit, db, auth, jobs, security, roles, settings as app_settings
 from . import version as vam_version
 
 is_allowed = app_settings.is_allowed
@@ -209,9 +213,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# added last, so it is the outermost: nothing may read a body before it
+app.add_middleware(bodylimit.BodyLimit)
 
 # 30 days; "private" keeps proxies from storing someone's library thumbnails
 _IMG_CACHE_HEADERS = {"Cache-Control": "private, max-age=2592000"}
+
+# `.jfif` (media.IMAGE_EXT) is a JPEG. Python only knows that when the OS
+# says so — Windows' registry does, a bare Linux install may not — and an
+# image sent as application/octet-stream does not display.
+mimetypes.add_type("image/jpeg", ".jfif")
 
 # ── who is holding this file? ────────────────────────────────────────────────
 # Deleting a video used to fail with WinError 32 forever, and the culprit was
@@ -322,11 +333,24 @@ def _startup():
     _seed_admin()
 
 
-def _seed_admin(password: Optional[str] = None) -> None:
+def _seed_admin(password: Optional[str] = None,
+                browser: Optional[bool] = None) -> None:
     """The first admin, on a database with no accounts yet. `password` stands
-    in for VAM_ADMIN_PASSWORD (tests; "" means none); none means one is made up."""
+    in for VAM_ADMIN_PASSWORD (tests; "" means none). Without one, the first
+    admin is created from the browser on this machine (`/api/setup`, see
+    core/firstrun.py) — or, in Docker (`browser` False), made up and logged."""
     if auth.count_users() == 0:
         given = password if password is not None else INIT_ADMIN_PASSWORD
+        if browser is None:
+            browser = firstrun.browser_setup()
+        if not given and browser:
+            port = os.environ.get("VAM_PORT", "8301")
+            log.warning("=" * 56)
+            log.warning(" 第一次啟動：還沒有任何帳號。")
+            log.warning(" 請在這台電腦打開 http://localhost:%s/ 設定管理員密碼", port)
+            log.warning(" （或在啟動前設定 VAM_ADMIN_PASSWORD）")
+            log.warning("=" * 56)
+            return
         pw = given
         while not pw:
             # About one random token in fourteen (145 of 2,000) lacks a digit
@@ -365,12 +389,32 @@ def _files_changed():
     charstats.invalidate()
     searchindex.invalidate()
     media.forget_names()
+    charinfo.recheck()
 
 
 def _resumable(endpoint: str, body: BaseModel, user: dict) -> dict:
     """What `jobs.start(resume=…)` keeps so a restart can run this again:
     the endpoint (a key of `_RESUME`), its request and whose request it was."""
     return {"endpoint": endpoint, "body": body.dict(), "user": user.get("id")}
+
+
+def _own_job(job: dict, user: dict) -> bool:
+    return user.get("role") == roles.ADMIN or job.get("user") == user.get("id")
+
+
+def _job_view(job_id: str, user: dict) -> dict:
+    """A background job, for the account that started it (or an administrator).
+
+    Every `/api/<tool>/job/{id}` goes through here. They used to check only
+    the tool's permission, and `/api/jobs` handed out everybody's ids — so an
+    account restricted to one folder could read the result of a scan of all
+    the others, paths included (found 2026-12-25). 404 rather than 403: whether
+    somebody else has a job running is not its business either.
+    """
+    j = jobs.get(job_id)
+    if not j or not _own_job(j, user):
+        raise HTTPException(status_code=404, detail="job not found")
+    return j
 
 
 def _checked_path(path: str, user: dict) -> Path:
@@ -387,13 +431,13 @@ def _is_https(request: Request) -> bool:
 
     Behind Caddy the connection this process sees is plain HTTP from
     127.0.0.1, so the scheme has to come from `X-Forwarded-Proto` — believed
-    only from a loopback peer, for the same reason `security.client_ip` only
-    believes `X-Forwarded-For` from one.
+    only from a loopback peer (or a `VAM_TRUSTED_PROXIES` one), for the same
+    reason `security.client_ip` only believes `X-Forwarded-For` from one.
     """
     if request.url.scheme == "https":
         return True
     peer = getattr(getattr(request, "client", None), "host", "") or ""
-    return (security._is_loopback(peer)
+    return (security.is_trusted_proxy(peer)
             and request.headers.get("x-forwarded-proto", "").lower() == "https")
 
 
@@ -404,6 +448,166 @@ def _set_session_cookie(resp: Response, token: str, request: Request):
         SESSION_COOKIE, token,
         max_age=SESSION_DAYS * 86400,
         httponly=True, samesite="lax", secure=_is_https(request), path="/")
+
+
+# ── first run: the administrator set up in the browser (core/firstrun.py) ───
+
+# Two tabs submitting at once must not make two administrators.
+_SETUP_LOCK = threading.Lock()
+
+
+@app.get("/api/setup")
+def setup_status(request: Request):
+    """Is there no account yet? The login page asks this before showing itself."""
+    if auth.count_users():
+        return {"needed": False}
+    local = firstrun.local_request(request.client.host if request.client else "",
+                                   request.headers)
+    out = {"needed": True, "local": local, "username": INIT_ADMIN_USER}
+    if local:
+        out["checks"] = firstrun.checks()
+    return out
+
+
+class SetupBody(BaseModel):
+    username: str
+    password: str
+
+
+@app.post("/api/setup")
+def setup_admin(body: SetupBody, request: Request, response: Response):
+    peer = request.client.host if request.client else ""
+    if not firstrun.local_request(peer, request.headers):
+        raise HTTPException(status_code=403,
+                            detail="第一次設定只能在執行 VAM 的這台電腦上完成（http://localhost）")
+    name = body.username.strip()
+    problem = (firstrun.username_problem(name)
+               or security.password_problem(body.password, name))
+    if problem:
+        raise HTTPException(status_code=400, detail=problem)
+    with _SETUP_LOCK:
+        if auth.count_users():
+            raise HTTPException(status_code=409, detail="已經設定過了，請直接登入")
+        uid = auth.create_user(name, body.password, role="admin")
+    log.info("first run: administrator %r created from the browser", name)
+    conn = db.connect()
+    try:
+        # as a sign-in: the next one from here is not "a new address"
+        security.record_attempt(conn, name, peer, True)
+    finally:
+        conn.close()
+    token = auth.create_session(uid, peer, request.headers.get("user-agent", ""))
+    _set_session_cookie(response, token, request)
+    return auth.public_user(**auth.get_user_by_id(uid))
+
+
+# ── AI features installed from the settings page (core/aiinstall.py) ────────
+
+@app.get("/api/ai/status")
+def ai_status(admin: dict = Depends(auth.require_admin)):
+    out = aiinstall.status(DATA_DIR)
+    out["restart"] = relaunch.available()
+    running = jobs.active("ai_install")
+    out["job_id"] = running[0]["id"] if running else None
+    return out
+
+
+@app.post("/api/ai/install")
+def ai_install(admin: dict = Depends(auth.require_admin)):
+    if jobs.active("ai_install"):
+        raise HTTPException(status_code=409, detail="AI 功能正在安裝中")
+    st = aiinstall.status(DATA_DIR)
+    if st["problems"]:
+        raise HTTPException(status_code=400, detail=st["problems"][0])
+    if not st["can_install"]:
+        raise HTTPException(status_code=400, detail="AI 功能已經裝好了")
+
+    def _task(progress):
+        r = aiinstall.install(DATA_DIR, DATA_DIR / "logs", progress,
+                              lambda: progress.cancelled)
+        log.info("AI features installed (log: %s)", r["log"])
+        return r
+
+    return {"job_id": jobs.start(_task, kind="ai_install", label="安裝 AI 功能",
+                                 owner=admin["id"])}
+
+
+@app.post("/api/ai/install/cancel")
+def ai_install_cancel(admin: dict = Depends(auth.require_admin)):
+    return {"cancelled": any(jobs.cancel(j["id"]) for j in jobs.active("ai_install"))}
+
+
+# ── new versions (core/updater.py) ───────────────────────────────────────────
+
+UPDATE_DIR = DATA_DIR / "update"
+
+
+@app.get("/api/update")
+def update_status(admin: dict = Depends(auth.require_admin)):
+    """What is new. Asks GitHub only when the last look is old enough and the
+    administrator left automatic checks on."""
+    auto = bool(app_settings.get_cached().get("update_auto_check", True))
+    out = updater.check(UPDATE_DIR / "latest.json", auto=auto)
+    out["auto"] = auto
+    out["result"] = updater.result(UPDATE_DIR)
+    running = jobs.active("update")
+    out["job_id"] = running[0]["id"] if running else None
+    return out
+
+
+@app.post("/api/update/check")
+def update_check(admin: dict = Depends(auth.require_admin)):
+    out = updater.check(UPDATE_DIR / "latest.json", force=True)
+    out["result"] = updater.result(UPDATE_DIR)
+    return out
+
+
+@app.post("/api/update/apply")
+def update_apply(request: Request, admin: dict = Depends(auth.require_admin)):
+    if updater.install_kind() != "portable" or not relaunch.available():
+        raise HTTPException(status_code=400, detail="這個安裝方式不能自動更新")
+    if jobs.active():
+        # the swap stops this server, and with it anything still running
+        raise HTTPException(status_code=409, detail="還有工作在執行，請等它結束再更新")
+    port = os.environ.get("VAM_PORT") or str(request.url.port or 8301)
+
+    def _task(progress):
+        plan = updater.prepare(UPDATE_DIR / "latest.json", UPDATE_DIR, progress,
+                               lambda: progress.cancelled)
+        (UPDATE_DIR / "result.json").unlink(missing_ok=True)
+        log_path = DATA_DIR / "logs" / time.strftime("%Y-%m-%d_%H%M_UPDATE.txt")
+        log.warning("update %s -> %s: handing over to the swap script (log %s)",
+                    plan["from"], plan["to"], log_path)
+        relaunch.detached_powershell(
+            updater.swap_script(plan, UPDATE_DIR, log_path, os.getpid(), port))
+        relaunch.exit_soon(2.0)
+        return {"restarting": True, "to": plan["to"]}
+
+    return {"job_id": jobs.start(_task, kind="update", label="更新 VAM",
+                                 owner=admin["id"])}
+
+
+@app.post("/api/update/cancel")
+def update_cancel(admin: dict = Depends(auth.require_admin)):
+    return {"cancelled": any(jobs.cancel(j["id"]) for j in jobs.active("update"))}
+
+
+@app.post("/api/update/result/dismiss")
+def update_result_dismiss(admin: dict = Depends(auth.require_admin)):
+    (UPDATE_DIR / "result.json").unlink(missing_ok=True)
+    return {"ok": True}
+
+
+@app.post("/api/system/restart")
+def system_restart(admin: dict = Depends(auth.require_admin)):
+    """Restart this server (core/relaunch.py): after installing packages."""
+    if not relaunch.available():
+        raise HTTPException(status_code=400, detail="這個安裝方式不能自動重新啟動")
+    if jobs.active():
+        raise HTTPException(status_code=409, detail="還有工作在執行，請等它結束再重新啟動")
+    log.warning("restart requested by %s", admin["username"])
+    relaunch.restart()
+    return {"ok": True}
 
 
 # ── two-factor login tickets ────────────────────────────────────────────────
@@ -454,8 +658,9 @@ def login(body: LoginBody, request: Request, response: Response):
     """
     ip = security.client_ip(request, app_settings.get().get("trust_proxy", False))
     conn = db.connect()
+    gate = security.Attempt(conn, body.username, ip)
     try:
-        wait, why = security.throttle_reason(conn, body.username, ip)
+        wait, why = gate.wait, gate.why
         if wait:
             security.record_attempt(conn, body.username, ip, False,
                                     f"{security.BLOCKED}（{why}，還有 {wait} 秒）")
@@ -463,9 +668,8 @@ def login(body: LoginBody, request: Request, response: Response):
                 status_code=429,
                 detail=f"嘗試次數過多，請在 {wait} 秒後再試")
 
-        user = auth.get_user_by_name(body.username)
-        if not user or not auth.verify_password(user["password_hash"],
-                                                body.password):
+        user, right = auth.check_login(body.username, body.password)
+        if not right:
             security.record_attempt(conn, body.username, ip, False, "帳號或密碼錯誤")
             _raise_login_alerts(conn, body.username, ip, exists=bool(user))
             # deliberately the same message whether or not the account exists
@@ -486,11 +690,13 @@ def login(body: LoginBody, request: Request, response: Response):
         # Before recording this success, because the question is whether the
         # address was known *until now*.
         first_time = not alerts.seen_ip_before(conn, body.username, ip)
-        security.record_attempt(conn, body.username, ip, True)
+        security.record_attempt(conn, body.username, ip, True,
+                                security.PASSWORD_ONLY if user.get("totp_secret") else "")
         if first_time:
             alerts.raise_alert(conn, alerts.NEW_IP, body.username, ip,
                                "這個帳號第一次從這個位址登入成功")
     finally:
+        gate.close()
         conn.close()
 
     # The one moment the plain password exists: check it against the rules the
@@ -538,8 +744,9 @@ def login_second_factor(body: SecondFactorBody, request: Request,
         raise HTTPException(status_code=400, detail="驗證階段已逾時，請重新登入")
     name = t["username"]
     conn = db.connect()
+    gate = security.Attempt(conn, name, ip)
     try:
-        wait, why = security.throttle_reason(conn, name, ip)
+        wait, why = gate.wait, gate.why
         if wait:
             security.record_attempt(conn, name, ip, False,
                                     f"{security.BLOCKED}（{why}，還有 {wait} 秒）")
@@ -574,6 +781,7 @@ def login_second_factor(body: SecondFactorBody, request: Request,
         security.record_attempt(conn, name, ip, True,
                                 "備用碼" if used_recovery else "")
     finally:
+        gate.close()
         conn.close()
 
     _TICKETS.pop(body.ticket, None)
@@ -737,8 +945,9 @@ def change_own_password(body: OwnPasswordBody, request: Request,
     ip = security.client_ip(request, app_settings.get().get("trust_proxy", False))
     name = user["username"]
     conn = db.connect()
+    gate = security.Attempt(conn, name, ip)
     try:
-        wait = security.throttle_check(conn, name, ip)
+        wait = gate.wait
         if wait:
             security.record_attempt(conn, name, ip, False,
                                     f"{security.BLOCKED}（修改密碼，還有 {wait} 秒）")
@@ -750,6 +959,7 @@ def change_own_password(body: OwnPasswordBody, request: Request,
             security.record_attempt(conn, name, ip, False, "修改密碼：目前密碼錯誤")
             raise HTTPException(status_code=400, detail="目前的密碼不正確")
     finally:
+        gate.close()
         conn.close()
 
     problem = security.password_problem(body.new_password, name)
@@ -775,21 +985,70 @@ class NewUserBody(BaseModel):
     allowed_ips: Optional[list] = None      # None/[] = from anywhere
 
 
+def _root_aliases(raw_roots) -> dict:
+    """Resolved spelling → configured spelling, for the roots that differ
+    (a mapped drive resolves to its UNC share). Character folders come from
+    the resolved roots, the defaults are keyed by the configured ones."""
+    out = {}
+    for r in raw_roots:
+        try:
+            rp = str(Path(r).resolve())
+        except OSError:
+            continue
+        if rootgroups.key(rp) != rootgroups.key(r):
+            out[rp] = r
+    return out
+
+
+def _groups_out(user: dict, s: Optional[dict] = None) -> dict:
+    """What /api/groups answers: the effective membership plus what it is
+    made of, so an editor can write back only the manual part.
+
+    `groups` is what every page draws (manual, then each root's default —
+    core/rootgroups.py). `manual` and `unsorted` are what is stored; an
+    editor that posted `groups` back would freeze every default into a
+    manual choice, which is why the two are separate fields.
+    """
+    s = s or app_settings.get()
+    order = s.get("sidebar_group_order", [])
+    manual = s.get("sidebar_groups", {})
+    unsorted = list(s.get("sidebar_unsorted", []))
+    root_groups = rootgroups.clean(s.get("root_groups", {}),
+                                   s.get("archive_roots", []), order)
+    out = {"manual": manual, "order": order, "unsorted": unsorted,
+           "view": s.get("sidebar_group_view", {})}
+    if not root_groups:
+        return {**out, "groups": manual, "defaults": {}, "conflicts": {}, "auto": []}
+    chars = media.character_paths(list(app_settings.archive_roots_for(user)))
+    res = rootgroups.resolve(chars, root_groups, manual, order, unsorted,
+                             _root_aliases(root_groups))
+    return {**out, **res}
+
+
+def effective_groups(user: dict) -> tuple:
+    """`(groups, order)` as the pages see them — for server-side code that
+    groups characters by category (charscope)."""
+    d = _groups_out(user)
+    return d["groups"], d["order"]
+
+
 @app.get("/api/groups")
 def get_groups(user: dict = Depends(auth.current_user)):
     """Sidebar grouping — readable by everyone, editable by editors."""
-    s = app_settings.get()
-    return {"groups": s.get("sidebar_groups", {}),
-            "order": s.get("sidebar_group_order", []),
-            "view": s.get("sidebar_group_view", {})}
+    return _groups_out(user)
 
 
 class GroupsBody(BaseModel):
-    groups: dict
+    groups: dict          # the *manual* membership (`manual` in the answer)
     order: list
     # Absent means "leave the stored view settings alone", which is what the
     # sidebar's 設定分類 sends — it only ever moves a character between groups.
     view: Optional[dict] = None
+    # Characters put in 未分類 by hand. Absent = keep what is stored.
+    unsorted: Optional[list] = None
+    # {old: new} for categories renamed in this save, so a root whose default
+    # was the old name keeps pointing at it.
+    renames: Optional[dict] = None
 
 
 # What a group looks like when nothing has been chosen for it. `未分類` is a
@@ -860,8 +1119,17 @@ def save_groups(body: GroupsBody, user: dict = Depends(auth.require_perm("groups
     else:
         view = _clean_group_view(body.view, order)
     saved["sidebar_group_view"] = view
-    app_settings.save(saved)
-    return {"groups": groups, "order": order, "view": view}
+    cur = app_settings.get()
+    # A character is either in a category or chosen for 未分類, never both.
+    placed = {n for g in order for n in groups[g]}
+    unsorted = cur.get("sidebar_unsorted", []) if body.unsorted is None else body.unsorted
+    saved["sidebar_unsorted"] = sorted({str(n) for n in unsorted
+                                        if str(n).strip() and n not in placed})
+    # A renamed category takes its roots along; a deleted one lets them go.
+    saved["root_groups"] = rootgroups.clean(
+        rootgroups.rename(cur.get("root_groups", {}), body.renames),
+        cur.get("archive_roots", []), order)
+    return _groups_out(user, app_settings.save(saved))
 
 
 @app.get("/api/settings")
@@ -897,6 +1165,25 @@ def _backup_once(reason: str) -> dict:
     return info
 
 
+_pruned_at = 0.0
+
+
+def _prune_records():
+    """Once a day: sign-in records over a year old, alerts over 90 days,
+    sessions that have expired. Nothing removed them before 2026-12-25."""
+    global _pruned_at
+    if _pruned_at and time.monotonic() - _pruned_at < 86400:
+        return
+    _pruned_at = time.monotonic()
+    conn = db.connect()
+    try:
+        gone = (security.prune(conn), alerts.prune(conn), auth.prune_sessions(conn))
+    finally:
+        conn.close()
+    if any(gone):
+        log.info("old records removed: %d sign-ins, %d alerts, %d sessions", *gone)
+
+
 def _backup_loop():
     """Runs one backup a day, and one at startup if the last is older than that.
 
@@ -911,6 +1198,11 @@ def _backup_loop():
                     _backup_once("排程")
         except Exception:                        # noqa: BLE001 - never kill the thread
             pass
+        try:
+            # after the backup, which then still has what is removed here
+            _prune_records()
+        except Exception:                        # noqa: BLE001
+            log.exception("could not remove old records")
         time.sleep(600)
 
 
@@ -959,11 +1251,21 @@ class SettingsBody(BaseModel):
     backup_dir: Optional[str] = None
     backup_keep: Optional[int] = None
     convert_staging_dir: Optional[str] = None
+    root_groups: Optional[dict] = None
+    update_auto_check: Optional[bool] = None
 
 
 @app.post("/api/settings")
 def update_settings(body: SettingsBody, admin: dict = Depends(auth.require_admin)):
     patch = {k: v for k, v in body.dict().items() if v is not None}
+    if "root_groups" in patch or "archive_roots" in patch:
+        # Only roots in the list being saved and categories that exist; a root
+        # taken off the list drops its default with it (core/rootgroups.py).
+        cur = app_settings.get()
+        patch["root_groups"] = rootgroups.clean(
+            patch.get("root_groups", cur.get("root_groups", {})),
+            patch.get("archive_roots", cur.get("archive_roots", [])),
+            cur.get("sidebar_group_order", []))
     if "default_browse_tab" in patch and patch["default_browse_tab"] not in ("videos", "profile"):
         raise HTTPException(status_code=400, detail="invalid default_browse_tab")
     if "seek_seconds" in patch:
@@ -1065,6 +1367,16 @@ class PathsBody(BaseModel):
     paths: list
 
 
+def _windows_path_on_linux(p: str) -> bool:
+    """`D:\\VAM` or `\\\\host\\share` typed into the Docker version, which runs
+    on Linux and sees only the folders mapped into the container, under their
+    container path (/media/…). The OS's own error stays as it is — "No such
+    file or directory" — and the page adds what to do (2026-11-26: the user's
+    first try at the Docker version)."""
+    s = str(p).strip()
+    return os.name != "nt" and bool(re.match(r"^([A-Za-z]:[\\/]?|\\\\)", s))
+
+
 @app.post("/api/settings/paths_check")
 def check_paths(body: PathsBody, admin: dict = Depends(auth.require_admin)):
     """Is each folder reachable, and how many folders does it hold (for an
@@ -1080,7 +1392,10 @@ def check_paths(body: PathsBody, admin: dict = Depends(auth.require_admin)):
                         and e.is_dir(follow_symlinks=False))
             return {"ok": True, "dirs": n}
         except OSError as e:
-            return {"ok": False, "error": str(e)}
+            out = {"ok": False, "error": str(e)}
+            if _windows_path_on_linux(p):
+                out["windows_path"] = True
+            return out
 
     paths = [str(p).strip() for p in body.paths[:100] if str(p).strip()]
     pool = ThreadPoolExecutor(max_workers=min(8, len(paths) or 1))
@@ -1378,7 +1693,9 @@ def login_history(limit: int = 200, admin: dict = Depends(auth.require_admin)):
             (since,)).fetchone()[0]
     finally:
         conn.close()
-    return {"events": [dict(r) for r in rows], "failed_7d": fails,
+    # `pending`: the right password, but not signed in — see PASSWORD_ONLY
+    return {"events": [{**dict(r), "pending": r["reason"] == security.PASSWORD_ONLY}
+                       for r in rows], "failed_7d": fails,
             "policy": security.POLICY_TEXT}
 
 
@@ -1589,36 +1906,7 @@ def list_videos(root: Optional[str] = Query(None),
 @app.get("/api/characters")
 def list_characters(user: dict = Depends(auth.current_user)):
     chars = media.list_characters(app_settings.archive_roots_for(user))
-    # attach avatar (profile_photo) path when set, for the home grid
-    for c in chars:
-        folder = Path(c["path"])
-        info = media.load_person_info(folder)
-        rel = info.get("profile_photo", "")
-        c["avatar"] = None
-        c["avatar_pos"] = info.get("profile_photo_pos") or {"x": 50, "y": 50, "zoom": 1}
-        # free of charge here (person_info is already open) and it lets the
-        # sidebar find 星川優子 when you type "Yuko Hoshikawa"
-        c["aliases"] = [a for a in info.get("aliases", []) if str(a).strip()]
-        # Also free, and it is what makes tags worth having: the home grid can
-        # filter on them and the editor can offer every tag already in use,
-        # without a second endpoint or a cache to keep in step. Links are
-        # dropped -- nobody filters characters by a URL.
-        c["tags"] = media.split_tags(info.get("tags"))[0]
-        if rel:
-            ap = folder / rel
-            if ap.exists():
-                c["avatar"] = str(ap)
-        # Fallback picture for the 89% with no chosen 大頭照. Only looked for
-        # when there is no avatar — it can never win, so scanning anyway would
-        # be 623 pointless scandirs. Always returned regardless of any group
-        # setting: whether to *use* it is the frontend's decision, and making
-        # the endpoint's answer depend on group settings would mean a settings
-        # change silently invalidating a response nothing re-fetches.
-        c["poster"] = None
-        if not c["avatar"]:
-            fp = media.folder_poster(folder, c["name"])
-            if fp is not None:
-                c["poster"] = str(fp)
+    charinfo.attach(chars)              # avatar, aliases, tags, cover
     return {"characters": chars}
 
 
@@ -1870,6 +2158,11 @@ def _root_label(root: Path) -> str:
     if s.startswith("\\\\") or s.startswith("//"):
         return f"NAS\\{name}"
     drive = os.path.splitdrive(s)[0]
+    if not drive and s.startswith("/"):
+        # Linux (Docker): `/media/nas1/JAV` → `nas1/JAV`, the folder above
+        # standing in for the drive letter
+        up = Path(s).parent.name
+        return f"{up}/{name}" if up else name
     return f"{drive}\\{name}" if drive else name
 
 
@@ -1883,9 +2176,8 @@ def char_scope(user: dict = Depends(auth.require_perm("lookup"))):
     category has a detectable id, against 2-11% of the social-media ones.
     """
     roots = list(app_settings.archive_roots_for(user))
-    cfg = app_settings.get()
-    groups = cfg.get("sidebar_groups", {})
-    order = cfg.get("sidebar_group_order", [])
+    # as the sidebar draws them: a root's default category counts here too
+    groups, order = effective_groups(user)
     of = {}
     for g in order:
         for n in groups.get(g, []):
@@ -3316,19 +3608,23 @@ _IMPORT_MAX = 64 * 1024 * 1024
 
 
 @app.post("/api/wiki/preview")
-async def wiki_preview(files: List[UploadFile] = File(...),
-                       user: dict = Depends(auth.require_perm("lookup"))):
+def wiki_preview(files: List[UploadFile] = File(...),
+                 user: dict = Depends(auth.require_perm("lookup"))):
     """Parse saved pages and report what importing them would do.
 
     Nothing is written here. `person_info.json` lives on the NAS where git
     cannot protect it, so this follows the same two-step the catalogue lookup
     uses: propose, let the user look, then write only what they confirmed.
+
+    Not `async`: it walks the roots and parses megabytes of HTML, and in an
+    `async` endpoint that work holds the one thread every request passes
+    through — a 3-second import kept `/api/health` waiting 2.7 s (2026-12-25).
     """
     by_char = _ids_by_character(user)
     chars = media.list_characters(app_settings.archive_roots_for(user))
     out = []
     for f in files:
-        raw = await f.read()
+        raw = f.file.read(_IMPORT_MAX + 1)
         # 64 MB: an AVBase talent page with every appearance merged onto it is
         # big — 森田花梨's 1,764 works saved at 17.5 MB (a wiki page is ~1 MB)
         if len(raw) > _IMPORT_MAX:
@@ -3807,15 +4103,13 @@ def javdb_seed(user: dict = Depends(auth.require_perm("lookup"))):
         return {"ids": len(todo), "resolved": done, "skipped": skipped,
                 "updated": added_total}
 
-    return {"job_id": jobs.start(_task, kind="javdb_seed", label="建立演員對應表")}
+    return {"job_id": jobs.start(_task, kind="javdb_seed", label="建立演員對應表",
+                                 owner=user.get("id"))}
 
 
 @app.get("/api/javdb/job/{job_id}")
 def javdb_job(job_id: str, user: dict = Depends(auth.require_perm("lookup"))):
-    j = jobs.get(job_id)
-    if not j:
-        raise HTTPException(status_code=404, detail="job not found")
-    return j
+    return _job_view(job_id, user)
 
 
 # ── format conversion (editor only) ──────────────────────────────────────────
@@ -4111,7 +4405,8 @@ def shrink_scan(body: ShrinkScanBody,
                              shrink.probe)
         return shrink.scan(roots, mbps, progress=progress)
 
-    return {"job_id": jobs.start(_task, kind="shrink_scan", label="壓縮掃描")}
+    return {"job_id": jobs.start(_task, kind="shrink_scan", label="壓縮掃描",
+                                 owner=user.get("id"))}
 
 
 class ShrinkSampleBody(BaseModel):
@@ -4381,10 +4676,7 @@ def resolve_pair(body: PairResolveBody,
 
 @app.get("/api/shrink/job/{job_id}")
 def shrink_job(job_id: str, user: dict = Depends(auth.require_perm("shrink"))):
-    j = jobs.get(job_id)
-    if not j:
-        raise HTTPException(status_code=404, detail="job not found")
-    return j
+    return _job_view(job_id, user)
 
 
 class ConvertRunBody(BaseModel):
@@ -4904,10 +5196,7 @@ def convert_run(body: ConvertRunBody, user: dict = Depends(auth.require_perm("co
 
 @app.get("/api/convert/job/{job_id}")
 def convert_job(job_id: str, user: dict = Depends(auth.require_perm("convert"))):
-    j = jobs.get(job_id)
-    if not j:
-        raise HTTPException(status_code=404, detail="job not found")
-    return j
+    return _job_view(job_id, user)
 
 
 @app.post("/api/dedup/scan")
@@ -5395,10 +5684,7 @@ def person_job(job_id: str, user: dict = Depends(auth.require_perm("person"))):
     """Every long task in this app has its own job-status route; there is no
     generic `/api/jobs/{id}`. Polling the one that does not exist returns a
     plain 404, which the UI would have shown as "後端需要重啟"."""
-    j = jobs.get(job_id)
-    if not j:
-        raise HTTPException(status_code=404, detail="job not found")
-    return j
+    return _job_view(job_id, user)
 
 
 # ── 相似 sort on the profile photo grid (core/photosimilar.py) ───────────────
@@ -5408,6 +5694,7 @@ def person_job(job_id: str, user: dict = Depends(auth.require_perm("person"))):
 # reopening the dialog has to find that job again rather than start a second
 # one reading the same files.
 _similar_jobs: Dict[str, str] = {}
+_similar_folders: Dict[str, str] = {}       # job id → folder, kept after it ends
 _similar_lock = threading.Lock()
 
 
@@ -5495,6 +5782,9 @@ def profile_similar_scan(body: SimilarScanBody,
                      resume=_resumable("profile_similar_scan", body, user))
     with _similar_lock:
         _similar_jobs[str(base)] = jid
+        for old in [k for k in _similar_folders if not jobs.get(k)]:
+            _similar_folders.pop(old)
+        _similar_folders[jid] = str(base)
     return {"job_id": jid, "reattached": False}
 
 
@@ -5515,8 +5805,12 @@ def profile_similar_apply(body: SimilarApplyBody,
 
 @app.get("/api/profile/similar/job/{job_id}")
 def profile_similar_job(job_id: str, user: dict = Depends(auth.current_user)):
+    """One scan serves everyone who opens that folder (see `_similar_jobs`),
+    so this one follows the folder and not whoever started it."""
+    with _similar_lock:
+        folder = _similar_folders.get(job_id)
     j = jobs.get(job_id)
-    if not j:
+    if not j or not folder or not is_allowed(Path(folder), user):
         raise HTTPException(status_code=404, detail="job not found")
     return j
 
@@ -5570,18 +5864,18 @@ def list_jobs(user: dict = Depends(auth.require_editor)):
 
     Without this a refresh strands the job: it keeps burning CPU and NAS I/O
     server-side while the browser has forgotten its id and shows nothing.
+
+    Your own (an administrator sees everyone's): labels and progress are file
+    names, and this account may not be allowed to see that folder.
     """
     return {"jobs": [{k: j[k] for k in
                       ("id", "kind", "label", "status", "progress", "started_at")}
-                     for j in jobs.active()]}
+                     for j in jobs.active() if _own_job(j, user)]}
 
 
 @app.get("/api/dedup/job/{job_id}")
 def dedup_job(job_id: str, user: dict = Depends(auth.require_perm("dedup"))):
-    j = jobs.get(job_id)
-    if not j:
-        raise HTTPException(status_code=404, detail="job not found")
-    return j
+    return _job_view(job_id, user)
 
 
 # Only these scans check the flag. Accepting it for any job would report
@@ -5592,9 +5886,7 @@ _CANCELLABLE = {"dedup", "imgdedup", "personscan", "convert_decode", "face_index
 
 @app.post("/api/jobs/{job_id}/cancel")
 def cancel_job(job_id: str, user: dict = Depends(auth.require_editor)):
-    j = jobs.get(job_id)
-    if not j:
-        raise HTTPException(status_code=404, detail="job not found")
+    j = _job_view(job_id, user)
     if j["kind"] not in _CANCELLABLE:
         raise HTTPException(status_code=400, detail="這個工作無法中途停止")
     return {"stopping": jobs.cancel(job_id)}
@@ -5986,10 +6278,7 @@ def archive_folder(body: FolderArchiveBody,
 
 @app.get("/api/archive/job/{job_id}")
 def archive_job(job_id: str, user: dict = Depends(auth.require_perm("archive"))):
-    j = jobs.get(job_id)
-    if not j:
-        raise HTTPException(status_code=404, detail="job not found")
-    return j
+    return _job_view(job_id, user)
 
 
 # ── face recognition (GPU only) ──────────────────────────────────────────────
@@ -6086,10 +6375,6 @@ def _face_sec(runs: list) -> float:
     done = [r for r in runs if r.get("processed")][-10:]
     n = sum(r["processed"] for r in done)
     return round(sum(r.get("seconds", 0) for r in done) / n, 2) if n else FACE_SEC_DEFAULT
-
-
-def _own_job(job: dict, user: dict) -> bool:
-    return user.get("role") == roles.ADMIN or job.get("user") == user.get("id")
 
 
 @app.get("/api/face/folders")
@@ -6303,10 +6588,7 @@ def _schedule_loop():
 
 @app.get("/api/face/job/{job_id}")
 def face_job(job_id: str, user: dict = Depends(auth.require_perm("person"))):
-    j = jobs.get(job_id)
-    if not j:
-        raise HTTPException(status_code=404, detail="job not found")
-    return j
+    return _job_view(job_id, user)
 
 
 @app.get("/api/face/match")
@@ -6456,10 +6738,7 @@ def merge_run(body: MergeRunBody, user: dict = Depends(auth.require_perm("rename
 
 @app.get("/api/character/merge/job/{job_id}")
 def merge_job(job_id: str, user: dict = Depends(auth.require_perm("rename_merge"))):
-    j = jobs.get(job_id)
-    if not j:
-        raise HTTPException(status_code=404, detail="job not found")
-    return j
+    return _job_view(job_id, user)
 
 
 class DeleteBody(BaseModel):
@@ -7090,10 +7369,7 @@ def clip_run(body: ClipBody, user: dict = Depends(auth.require_perm("clip"))):
 
 @app.get("/api/clip/job/{job_id}")
 def clip_job(job_id: str, user: dict = Depends(auth.require_perm("clip"))):
-    j = jobs.get(job_id)
-    if not j:
-        raise HTTPException(status_code=404, detail="job not found")
-    return j
+    return _job_view(job_id, user)
 
 
 @app.get("/api/videoinfo")

@@ -8,10 +8,14 @@ import CacheHelp from './CacheHelp.vue'
 import Icon from './Icon.vue'
 import SideDialog from './SideDialog.vue'
 import FolderListEditor from './FolderListEditor.vue'
+import AiPanel from './AiPanel.vue'
+import UpdatePanel from './UpdatePanel.vue'
 import { t, N_ } from '../i18n'
 import { ts } from '../serverstrings.js'
 
 const emit = defineEmits(['close'])
+// which category to open on: the account menu's 「有新版本」 opens 更新
+const props = defineProps({ initialTab: { type: String, default: 'paths' } })
 
 const inbox = ref([])
 const archive = ref([])
@@ -112,7 +116,7 @@ async function sweepCache() {
 const loading = ref(true)
 const saving = ref(false)
 const error = ref('')
-const tab = ref('paths')      // paths | sheet | users | roles | backup | security
+const tab = ref(props.initialTab)   // paths | sheet | users | roles | backup | security | ai | update
 // The categories down the left side. Backup and the sign-in log load their
 // data when opened, as their tabs did.
 // labels are keys, translated in navItems so they follow the language
@@ -123,10 +127,13 @@ const NAV = [
   { key: 'roles', label: N_('權限組'), icon: 'check' },
   { key: 'backup', label: N_('備份'), icon: 'copy' },
   { key: 'security', label: N_('登入紀錄'), icon: 'warn' },
+  { key: 'ai', label: N_('AI 功能'), icon: 'face' },
+  { key: 'update', label: N_('更新'), icon: 'refresh' },
 ]
 // the badge on the sign-in log: failures in the last 7 days
 const navItems = computed(() => NAV.map(n => ({ ...n, label: t(n.label) })).map(n =>
-  n.key === 'security' && failed7d.value ? { ...n, badge: failed7d.value, warn: true } : n))
+  n.key === 'security' && failed7d.value ? { ...n, badge: failed7d.value, warn: true }
+  : n.key === 'update' && store.update?.newer ? { ...n, badge: t('新') } : n))
 function go(key) {
   if (key === 'backup') openBackup()
   else if (key === 'security') openSecurity()
@@ -160,6 +167,9 @@ function openBackup() { tab.value = 'backup'; loadBackup() }
 // while someone is still choosing the folder.
 const sameDrive = computed(() => {
   const d = (bkDir.value.trim().match(/^([a-zA-Z]):/) || [])[1]
+  // A Linux path (the Docker image) has no letter to compare: only the server
+  // can tell, by device, and only for the folder it was told about
+  if (!d) return !!bk.value?.same_drive && bkDir.value.trim() === (bk.value?.dir || '')
   const data = (bk.value?.data_drive || '').replace(':', '')
   return !!d && !!data && d.toUpperCase() === data.toUpperCase()
 })
@@ -242,6 +252,9 @@ function fmtWhen(iso) {
 
 // keep the default-root dropdown in sync with whatever is typed above
 const archiveRootList = computed(() => archive.value)
+// default category per archive root (backend core/rootgroups.py)
+const rootGroups = ref({})
+const groupOrder = ref(null)
 
 async function load() {
   try {
@@ -249,6 +262,10 @@ async function load() {
     inbox.value = [...(s.inbox_paths || [])]
     archive.value = [...(s.archive_roots || [])]
     defaultArchive.value = s.default_archive_root || ''
+    rootGroups.value = { ...(s.root_groups || {}) }
+    // the categories a root can default to; a failure only hides the picker
+    try { groupOrder.value = (await api('/api/groups')).order || [] }
+    catch { groupOrder.value = null }
     defaultTab.value = s.default_browse_tab || 'videos'
     seekSeconds.value = s.seek_seconds ?? 10
     stagingDir.value = s.convert_staging_dir || ''
@@ -277,6 +294,7 @@ async function save() {
       body: JSON.stringify({
         inbox_paths: inbox.value,
         archive_roots: archive.value,
+        root_groups: rootGroups.value,
         default_archive_root: defaultArchive.value.trim(),
         default_browse_tab: defaultTab.value,
         seek_seconds: Number(seekSeconds.value) || 10,
@@ -312,6 +330,8 @@ onMounted(load)
               @update:model-value="go" @close="emit('close')">
         <div v-if="tab === 'users'" class="body"><UserManager /></div>
         <div v-else-if="tab === 'roles'" class="body"><RoleManager /></div>
+        <div v-else-if="tab === 'ai'" class="body"><AiPanel /></div>
+        <div v-else-if="tab === 'update'" class="body"><UpdatePanel /></div>
 
         <div v-else-if="tab === 'backup'" class="body">
           <div class="fhint intro">
@@ -418,7 +438,7 @@ onMounted(load)
               <span class="lt">{{ fmtWhen(e.at) }}</span>
               <span class="lu" :title="e.username">{{ e.username }}</span>
               <span class="li">{{ e.ip }}</span>
-              <span class="lr">{{ e.ok ? t('成功') : (e.reason ? ts(e.reason) : t('失敗')) }}</span>
+              <span class="lr">{{ e.ok && !e.pending ? t('成功') : (e.reason ? ts(e.reason) : t('失敗')) }}</span>
             </div>
           </div>
         </div>
@@ -624,7 +644,10 @@ onMounted(load)
             <div class="item">
               <label class="lab">{{ t('歸檔根目錄（角色資料夾會建在這些位置下）') }}</label>
               <FolderListEditor v-model="archive" kind="archive" :default-root="defaultArchive"
-                                :all-paths="[...inbox, ...archive]" />
+                                :all-paths="[...inbox, ...archive]"
+                                v-model:root-groups="rootGroups"
+                                :group-options="groupOrder && groupOrder.length ? groupOrder : null" />
+              <div class="fhint">{{ t('每個根目錄可以指定一個預設分類：裡面沒有手動指定分類的角色，自動歸進那個分類。手動指定的（包括手動移到「未分類」的）照舊。同一個角色在兩個預設不同的根目錄時，側邊欄會請你選擇。') }}</div>
             </div>
             <div class="item">
               <label class="lab">{{ t('新角色資料夾預設建在哪個根目錄') }}</label>

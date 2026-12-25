@@ -32,6 +32,7 @@ import SessionsDialog from './components/SessionsDialog.vue'
 import InterruptedJobsDialog from './components/InterruptedJobsDialog.vue'
 import { followJob } from './jobfollow'
 import { ts } from './serverstrings.js'
+import { updateOutcome } from './restartwait.js'
 
 const ready = ref(false)
 const selectedInbox = ref(null)
@@ -210,6 +211,8 @@ const toolsBusy = computed(() => dupRunning.value)
 const toolMenu = ref(false)
 function runTool(tool) { toolMenu.value = false; tool.run() }
 const showSettings = ref(false)
+const settingsTab = ref('paths')
+function openSettings(tab = 'paths') { settingsTab.value = tab; showSettings.value = true }
 const userMenu = ref(false)
 const server = computed(() => store.user?.server?.version ? store.user.server : null)
 const startedText = computed(() => {
@@ -280,6 +283,7 @@ onSessionGone.fn = () => {
   store.user = null
 }
 const showGroups = ref(false)
+const groupsFocus = ref('')      // 'conflicts' = open on the roots that disagree
 const sidebarKey = ref(0)   // bump to force sidebar reload after settings change
 
 // Everything here is per-account: what the *current* user may see and do.
@@ -288,11 +292,31 @@ async function loadSessionConfig() {
   store.defaultTab = cfg.default_browse_tab || 'videos'
   store.seekSeconds = cfg.seek_seconds || 10
   store.hasInbox = !!cfg.has_inbox
-  try {
-    const f = await api('/api/face/status')
-    store.faceAvailable = !!f.available
-    store.faceReason = ts(f.reason)
-  } catch { store.faceAvailable = false }
+  loadFaceStatus()                                   // not awaited, see there
+  if (store.user?.role === 'admin') loadUpdate()      // not awaited: GitHub may be slow
+}
+
+// Whether face recognition can run. The first time after a restart the server
+// has to import it, 5 s here — the whole page used to wait for that before it
+// drew anything. Only a few buttons need the answer; they enable when it comes.
+async function loadFaceStatus() {
+  const who = store.user?.id
+  let f = null
+  try { f = await api('/api/face/status') } catch { /* stays unavailable */ }
+  if (store.user?.id !== who) return                 // another account by now
+  store.faceAvailable = !!f?.available
+  store.faceReason = ts(f?.reason || '')
+}
+
+// A newer release (core/updater.py), asked at most every 12 hours and only
+// when 設定 → 更新 → 自動檢查 is on; and how an update just done went — the
+// page reloads into the new version, so this is where that is told.
+async function loadUpdate() {
+  try { store.update = await api('/api/update') } catch { return }
+  const r = store.update?.result
+  if (!r) return
+  setStatus(updateOutcome(r), r.ok ? 'ok' : 'warn')
+  api('/api/update/result/dismiss', { method: 'POST' }).catch(() => {})
 }
 
 // A page reload forgets every job id, but the server kept working. Ask what is
@@ -450,7 +474,7 @@ onMounted(checkAuth)
       <div class="tools no-mobile">
       <button
         v-if="store.user.role === 'admin'"
-        class="btn ghost ib" @click="showSettings = true"
+        class="btn ghost ib" @click="openSettings()"
       ><Icon name="settings" /> {{ t('設定') }}</button>
       <!-- 角色查詢 is one button, three tabs: 個資 and 片名 were separate
            dialogs that shared a character picker and a scanning pattern, and
@@ -501,6 +525,9 @@ onMounted(checkAuth)
           <div class="umask" @click="userMenu = false"></div>
           <div class="udrop">
             <div class="uname">{{ store.user.username }}</div>
+            <button v-if="store.update?.newer && store.user.role === 'admin'" class="uitem ib unew"
+                    @click="userMenu = false; openSettings('update')">
+              <Icon name="refresh" :size="14" /> {{ t('有新版本 v{v}', { v: store.update.latest }) }}</button>
             <button class="uitem ib" @click="openPassword">
               <Icon name="settings" :size="14" /> {{ t('修改密碼') }}</button>
             <button class="uitem ib" @click="openTwoFactor">
@@ -542,7 +569,7 @@ onMounted(checkAuth)
            scoped styles do not reach into the component, and :deep() on a
            wrapper is less fragile than exporting layout props -->
       <div class="sidewrap" :class="{ open: drawerOpen }">
-        <CharacterSidebar :key="sidebarKey" @manage-groups="showGroups = true"
+        <CharacterSidebar :key="sidebarKey" @manage-groups="f => { groupsFocus = typeof f === 'string' ? f : ''; showGroups = true }"
                           @merge="c => mergeChar = c"
                           @toast="m => setStatus(m, 'ok')" />
       </div>
@@ -650,8 +677,8 @@ onMounted(checkAuth)
     <FaceIndexDialog v-if="showFace" @close="showFace = false" />
     <ConvertDialog v-if="showConvert" @close="showConvert = false"
                    @done="sidebarKey++; store.filesVersion++" />
-    <SettingsDialog v-if="showSettings" @close="showSettings = false" @saved="onSettingsSaved" />
-    <GroupManagerDialog v-if="showGroups" @close="showGroups = false" @saved="onSettingsSaved" />
+    <SettingsDialog v-if="showSettings" :initial-tab="settingsTab" @close="showSettings = false" @saved="onSettingsSaved" />
+    <GroupManagerDialog v-if="showGroups" :focus="groupsFocus" @close="showGroups = false" @saved="onSettingsSaved" />
     <MergeDialog v-if="mergeChar" :char="mergeChar"
                  @close="mergeChar = null" @done="onMergeDone" />
     <FolderArchiveDialog v-if="folderToArchive" :folder="folderToArchive"
@@ -769,6 +796,7 @@ onMounted(checkAuth)
 .umenu { position: relative; }
 .userbtn.on { background: var(--hover); }
 .umask { position: fixed; inset: 0; z-index: 70; }
+.unew { color: var(--accent); }
 .udrop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 71;
   background: var(--panel); border: 1px solid #404058; border-radius: 8px;
   min-width: 160px; padding: 6px; box-shadow: 0 6px 20px rgba(0,0,0,.45); }

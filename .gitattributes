@@ -1,0 +1,4 @@
+# Run inside the Linux container: a CRLF from a Windows checkout with
+# core.autocrlf=true would make `sh` fail on "\r" (docker/entrypoint.sh).
+docker/*.sh text eol=lf
+Dockerfile text eol=lf

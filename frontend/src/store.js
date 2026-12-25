@@ -44,6 +44,9 @@ export const store = reactive({
   hasInbox: false,     // inbox folders configured in settings?
   faceAvailable: false,  // GPU + deps present → face recognition enabled
   faceReason: '',        // why it's unavailable
+  // /api/update for an administrator: a newer release, and how the last
+  // update went (設定 → 更新; the account menu shows 有新版本)
+  update: null,
   // status bar
   status: '',            // last completed action (persistent)
   statusKind: 'info',    // info | ok | warn
@@ -116,6 +119,7 @@ export function resetUserState() {
   store.hasInbox = false
   store.faceAvailable = false
   store.faceReason = ''
+  store.update = null
   store.status = ''
   store.statusKind = 'info'
   store.busyText = ''

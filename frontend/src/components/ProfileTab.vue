@@ -299,7 +299,7 @@ async function doDelete(m) {
       noPerson: person.value.noPerson.filter(x => x !== m.path) }
     // the avatar pointed at the file we just removed
     if (info.value.profile_photo &&
-        m.path.endsWith(info.value.profile_photo.replace(/\//g, '\\'))) {
+        m.path.replace(/\\/g, '/').endsWith(info.value.profile_photo.replace(/\\/g, '/'))) {
       info.value.profile_photo = ''
     }
     setStatus(t('已刪除 {name}', { name: m.name || m.path }), 'warn')

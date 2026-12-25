@@ -1,0 +1,62 @@
+# Video Archive Manager — Docker Compose
+#
+#   docker compose up -d --build      build and start
+#   docker compose logs vam           the first admin password is printed here
+#   docker compose down               stop
+#
+# Adding a folder (library root or inbox), each time:
+#   1. add a line under `volumes:` below — host folder : path in the container
+#        - D:/VAM:/media/vam               Windows (Docker Desktop), forward slashes
+#        - /mnt/nas/videos:/media/videos   Linux host, NAS
+#   2. docker compose up -d
+#   3. Settings → Folders & browsing: enter the right-hand side (/media/vam),
+#      not the host path
+#
+# More in README.md, "Installing with Docker".
+
+services:
+  vam:
+    build:
+      context: .
+      target: base            # `ai` adds face recognition + person detection (~12 GB)
+    image: vam:latest
+    container_name: vam
+    restart: unless-stopped
+    ports:
+      - "8301:8301"
+    environment:
+      TZ: Asia/Taipei         # schedules and logs use local time
+      PUID: "1000"            # owner of the files VAM writes: `id -u` / `id -g`
+      PGID: "1000"            #   of the account that owns the media
+      # VAM_ADMIN_PASSWORD: ""   # first start only; otherwise one is generated (see logs)
+      # VAM_TRUSTED_PROXIES: "172.16.0.0/12"   # an HTTPS proxy in another container
+    volumes:
+      - ./data:/data          # database, accounts, face index — back this up
+      - ./cache:/cache        # thumbnails and contact sheets; safe to delete
+      # Your media. Left side: a folder on this machine (or a mounted NAS);
+      # right side: where VAM sees it — enter *that* path in Settings.
+      # On Windows: - D:/VAM:/media/vam
+      - /path/to/archive:/media/archive
+      - /path/to/inbox:/media/inbox
+      # Backup target (Settings → Backup), ideally another disk:
+      # - /path/to/backup:/backup
+
+    # NVIDIA GPU (hardware encoding, GPU contact sheets; the `ai` target needs
+    # it): install the NVIDIA Container Toolkit, then uncomment.
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu, video, compute, utility]
+
+# A NAS share mounted by Docker itself instead of by the host — use it as
+# `- nas:/media/archive` above:
+# volumes:
+#   nas:
+#     driver: local
+#     driver_opts:
+#       type: cifs
+#       device: "//192.168.1.x/share"
+#       o: "username=USER,password=PASS,uid=1000,gid=1000,vers=3.0"

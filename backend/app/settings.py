@@ -5,6 +5,8 @@ Replaces the static env-var media roots (env is now only the first-run seed).
 from __future__ import annotations
 
 import json
+import os
+import time
 from pathlib import Path
 from typing import List, Optional
 
@@ -52,6 +54,15 @@ DEFAULTS = {
     "convert_staging_dir": "",
     "sidebar_groups": {},        # { group_name: [character_name, ...] }
     "sidebar_group_order": [],   # display order of the groups
+    # Default category per archive root ({root: group}) and the characters
+    # moved to 未分類 by hand, which a default must not pull back out. See
+    # core/rootgroups.py. Absent in older settings = no defaults, no migration.
+    "root_groups": {},
+    "sidebar_unsorted": [],
+    # Ask GitHub for a newer release (core/updater.py): at most twice a day,
+    # only when an administrator has the page open. Nothing is sent but the
+    # request itself; off = only the 檢查更新 button asks.
+    "update_auto_check": True,
 }
 
 
@@ -96,8 +107,7 @@ def get_cached(ttl: float = 2.0) -> dict:
     cache removes that from the hot path; `save()` clears it, so a change made
     in this process applies on the very next request.
     """
-    import time as _t
-    now = _t.monotonic()
+    now = time.monotonic()
     if _cached["cfg"] is None or now - _cached["at"] > ttl:
         _cached["cfg"], _cached["at"] = get(), now
     return _cached["cfg"]
@@ -115,10 +125,25 @@ def save(patch: dict) -> dict:
         conn.commit()
     finally:
         conn.close()
+        # again: a request in between may have read the old row and kept it
+        _cached["cfg"] = None
     return merged
 
 
 # ── path helpers ─────────────────────────────────────────────────────────────
+
+# What each configured root resolves to. Every thumbnail, picture and video
+# range asks `is_allowed`, and that resolved all the roots again — about 16 ms
+# with 33 of them on a NAS, more than serving a cached thumbnail costs.
+#
+# Only "this text names that folder" is kept, not who may read what: which
+# roots are configured and which an account has are read afresh every time, so
+# taking a root away still acts on the very next request. Short, because the
+# answer can change under us: a mapped drive resolves to its share only while
+# it is connected.
+_RESOLVED_FOR = 10.0
+_resolved: dict = {}
+
 
 def _resolve_list(paths: List[str]) -> List[Path]:
     # Resolving a NAS path waits for the share to answer — over a minute
@@ -127,13 +152,20 @@ def _resolve_list(paths: List[str]) -> List[Path]:
     from .core import rootprobe
     out = []
     want = [p for p in paths if p and str(p).strip()]
+    now = time.monotonic()
+    known = [_resolved.get(str(p)) for p in want]
+    if all(k and now - k[1] < _RESOLVED_FOR for k in known):
+        return [k[0] for k in known]
     with rootprobe.track("resolve", len(want)) as probe:
         for p in want:
             probe.at(p)
             try:
-                out.append(Path(p).resolve())
+                r = Path(p).resolve()
             except OSError:
+                _resolved.pop(str(p), None)
                 continue
+            _resolved[str(p)] = (r, time.monotonic())
+            out.append(r)
     return out
 
 
@@ -241,9 +273,18 @@ def path_gate(user: Optional[dict] = None):
     vols = {_volume(str(r)) for r in roots}
     vols |= {_volume(p) for p in list(s["archive_roots"]) + list(s["inbox_paths"]) if p}
     vols.discard("")
+    # A Linux path (the Docker image) has no drive or share to compare — every
+    # one is "" — and opening one never reaches out to another machine the
+    # way a UNC path does on Windows, so there the check below (resolve, then
+    # under a root) is the whole gate. Found 2026-11-24: without this every
+    # file in the container was "path not allowed". A `\\host\share` or
+    # `//host/share` string still has a volume, and is still refused.
+    posix = os.name != "nt"
 
     def allowed(path: Path) -> bool:
-        if _volume(str(path)) not in vols:
+        s = str(path)
+        v = _volume(s)
+        if v not in vols and not (posix and v == "" and s.startswith("/")):
             return False
         try:
             rp = path.resolve()

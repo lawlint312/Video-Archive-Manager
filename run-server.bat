@@ -16,11 +16,21 @@ REM VAM_PORT exists so a second instance can be run alongside the real one
 REM (testing a change without stopping the service you are using).
 if "%VAM_PORT%"=="" set VAM_PORT=8301
 
+REM The portable package (tools\build_portable.py) carries its own Python and
+REM FFmpeg next to this file; a normal install has neither folder and uses
+REM whatever is on PATH, as before. Bundled first on PATH, so an older ffmpeg
+REM installed elsewhere cannot shadow the one VAM was shipped with.
+set "PY=python"
+if exist "%~dp0python\python.exe" (
+    set "PY=%~dp0python\python.exe"
+    set "PATH=%~dp0python;%~dp0ffmpeg;%PATH%"
+)
+
 REM Rebuild only when the sources are newer -- ~3.6 s when they are, nothing
 REM when they are not. Without this the backend would quietly serve whatever
 REM dist/ happened to contain, which is the one real hazard of dropping the
 REM dev server.
-python "%~dp0tools\needs_build.py" >nul 2>&1
+"%PY%" "%~dp0tools\needs_build.py" >nul 2>&1
 if errorlevel 1 (
     echo   frontend out of date, rebuilding...
     call "%~dp0build.bat"
@@ -37,4 +47,4 @@ if not errorlevel 1 (
 )
 
 cd /d "%~dp0backend"
-python -m uvicorn app.main:app --host %VAM_HOST% --port %VAM_PORT%
+"%PY%" -m uvicorn app.main:app --host %VAM_HOST% --port %VAM_PORT%

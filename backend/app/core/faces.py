@@ -7,10 +7,14 @@ from __future__ import annotations
 
 import sqlite3
 import logging
+import threading
+import time
 from pathlib import Path
 from datetime import datetime, timezone
 from collections import defaultdict
 from typing import List, Optional, Callable
+
+from .aideps import missing_reason
 
 log = logging.getLogger("vam.faces")
 
@@ -71,17 +75,7 @@ def probe() -> dict:
         preload_cuda()
         # Only a session answers this honestly. det_10g is already on disk with
         # buffalo_l, so this costs no download.
-        try:
-            from pathlib import Path as _P
-            det = (_P.home() / ".insightface" / "models" / "buffalo_l"
-                   / "det_10g.onnx")
-            if det.exists():
-                s = ort.InferenceSession(
-                    str(det), providers=["CUDAExecutionProvider",
-                                         "CPUExecutionProvider"])
-                info["applied"] = s.get_providers()[0]
-        except Exception:
-            info["applied"] = "CPUExecutionProvider"
+        info["applied"] = _applied(ort)
         info["accelerated"] = "CUDA" in info["applied"] \
             or "Tensorrt" in info["applied"]
         if not info["gpu"]:
@@ -89,8 +83,40 @@ def probe() -> dict:
         elif info["applied"] and not info["accelerated"]:
             info["reason"] = "CUDA 無法載入，人臉功能正以 CPU 執行"
     except Exception as e:
-        info["reason"] = f"缺少套件：{e.__class__.__name__}"
+        info["reason"] = missing_reason(e)
     return info
+
+
+_got = ("", 0.0)                 # what a session last got, and when
+_got_lock = threading.Lock()
+
+
+def _applied(ort) -> str:
+    """The provider a real session gets; "" when the model is not here yet.
+
+    Remembered: every page load and every face match asks, and each answer
+    loaded a model onto the GPU to throw it away again (0.1–0.2 s). CUDA, once
+    given, stays; the CPU is asked about again after a minute, because a full
+    GPU or a driver update can be the reason.
+    """
+    global _got
+    with _got_lock:
+        name, at = _got
+        if name and ("CPU" not in name or time.monotonic() - at < 60):
+            return name
+        try:
+            det = (Path.home() / ".insightface" / "models" / "buffalo_l"
+                   / "det_10g.onnx")
+            if not det.exists():
+                return ""
+            s = ort.InferenceSession(
+                str(det), providers=["CUDAExecutionProvider",
+                                     "CPUExecutionProvider"])
+            name = s.get_providers()[0]
+        except Exception:
+            name = "CPUExecutionProvider"
+        _got = (name, time.monotonic())
+        return name
 
 
 def available() -> bool:

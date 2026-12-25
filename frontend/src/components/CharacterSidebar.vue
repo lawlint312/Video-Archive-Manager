@@ -4,7 +4,7 @@ import { api, errText } from '../api'
 import { store, can } from '../store'
 import { charStats, loadCharStats } from '../charstats'
 import { isOpen, toggleGroup, openGroup, setAllGroups, groupData, applyGroups,
-         loadGroups } from '../groups'
+         loadGroups, moveBody, openConflicts } from '../groups'
 import { viewForChar, pickTab } from '../groupview'
 import { loadVideoIndex, searchVideos, fullPath, videoIndex,
          freshenVideoIndex } from '../videosearch'
@@ -67,25 +67,33 @@ function groupOf(name) {
   return ''
 }
 
+// The archive root's default category for this character, if its roots agree
+// on one (null otherwise), and whether that is where it sits right now.
+function rootDefault(name) { return groupData.defaults[name] || null }
+function isAuto(name) { return groupData.auto.includes(name) }
+// manual entry or a chosen 未分類 — only then is "back to the default" a change
+function isManual(name) {
+  return groupData.unsorted.includes(name)
+    || Object.values(groupData.manual).some(m => m.includes(name))
+}
+const conflictNames = computed(() => openConflicts())
+
+// target: a group, '' = 未分類 (remembered, so a root's default leaves it
+// there), null = back to the root's default
 async function assignGroup(target) {
   const c = ctx.value.char; closeCtx()
-  const next = {}
-  for (const g of order.value) {
-    next[g] = (groupsMap.value[g] || []).filter(n => n !== c.name)
-  }
-  if (target) {
-    if (!next[target]) next[target] = []
-    next[target].push(c.name)
-  }
   try {
     // No `view` in the body: this only moves a character, and the server keeps
-    // the stored display settings when the field is absent.
+    // the stored display settings when the field is absent. Built from the
+    // stored lists, never the drawn ones (see groups.js).
     const d = await api('/api/groups', {
       method: 'POST',
-      body: JSON.stringify({ groups: next, order: order.value }),
+      body: JSON.stringify(moveBody(c.name, target)),
     })
     applyGroups(d)
-    emit('toast', target ? t('已移至「{name}」', { name: target }) : t('已移至未分類'))
+    emit('toast', target === null
+      ? t('已改回根目錄的預設分類「{name}」', { name: groupOf(c.name) || t('未分類') })
+      : target ? t('已移至「{name}」', { name: target }) : t('已移至未分類'))
   } catch (e) { alert(t('設定分類失敗：') + errText(e)) }
 }
 
@@ -354,6 +362,12 @@ onMounted(load)
           {{ allOpen ? t('全部收合') : t('全部展開') }}
         </button>
       </div>
+      <!-- roots with different default categories: the user decides (2026-11-24) -->
+      <button v-if="can('groups') && conflictNames.length" class="conflict ib"
+              :title="conflictNames.join('、')" @click="emit('manage-groups', 'conflicts')">
+        <Icon name="warn" :size="13" />
+        {{ t('{n} 位角色的根目錄預設分類不一致，請選擇', { n: conflictNames.length }) }}
+      </button>
       <div class="sep"></div>
     </div>
 
@@ -449,6 +463,14 @@ onMounted(load)
           </div>
           <div v-for="g in order" :key="g" class="ctxitem indent" @click="assignGroup(g)">
             <span class="tick"><Icon v-if="groupOf(ctx.char.name) === g" name="check" :size="12" /></span> {{ g }}
+            <span v-if="groupOf(ctx.char.name) === g && isAuto(ctx.char.name)" class="autotag"
+                  :title="t('沒有手動指定，依歸檔根目錄的預設分類')">{{ t('根目錄預設') }}</span>
+          </div>
+          <div v-if="rootDefault(ctx.char.name) && isManual(ctx.char.name)"
+               class="ctxitem indent" @click="assignGroup(null)">
+            <span class="tick"></span>
+            <span class="ib"><Icon name="history" :size="12" />
+              {{ t('改回根目錄的預設（{name}）', { name: rootDefault(ctx.char.name) }) }}</span>
           </div>
           <div class="ctxitem indent" @click="closeCtx(); emit('manage-groups')">
             <span class="ib"><Icon name="settings" :size="13" /> {{ t('管理分類…') }}</span>
@@ -516,6 +538,12 @@ onMounted(load)
 .n { color: var(--dim); font-size: 11px; }
 .item.active .n { color: rgba(255,255,255,.75); }
 .sep { height: 1px; background: #313148; margin: 6px 8px; }
+/* roots whose default categories disagree — see core/rootgroups.py */
+.conflict { display: flex; width: calc(100% - 8px); margin: 4px 4px 0; padding: 5px 8px;
+  background: #f9e2af14; border: 1px solid #f9e2af44; border-radius: 6px; color: #f9e2af;
+  font-size: 11px; text-align: left; cursor: pointer; gap: 6px; }
+.conflict:hover { background: #f9e2af22; }
+.autotag { margin-left: 6px; font-size: 10px; color: var(--dim); }
 .ghdr { color: var(--accent); font-size: 12px; font-weight: bold;
   padding: 8px 8px 4px; cursor: pointer; user-select: none;
   display: flex; align-items: center; gap: 5px; }

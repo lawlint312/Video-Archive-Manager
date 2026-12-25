@@ -24,8 +24,9 @@ import ipaddress
 import json
 import logging
 import re
+import threading
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 log = logging.getLogger("vam.security")
 
@@ -142,6 +143,13 @@ ACCOUNT_DELAY = 30       # seconds between attempts once that is passed
 # An attacker gains nothing either way; the lock is already closed.
 BLOCKED = "鎖定中"
 
+# The first half of a two-factor sign-in: the password was right, the code is
+# still to come. Written as ok=1 (it is not a failure) but it is not a sign-in
+# either, so it must not clear the failure count — somebody holding a leaked
+# password could then try four codes, type the password again, and go on for
+# ever without the (account, address) lock closing (found 2026-12-25).
+PASSWORD_ONLY = "密碼正確，等待兩步驟驗證"
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -160,6 +168,18 @@ def record_attempt(conn, username: str, ip: str, ok: bool,
         log.info("login ok: user=%r ip=%s", username, ip)
 
 
+KEEP_DAYS = 365          # the owner's choice, 2026-12-25
+
+
+def prune(conn, days: int = KEEP_DAYS) -> int:
+    """Remove old sign-in records. One consequence, accepted: an address not
+    used for a year counts as never seen, and is announced as new again."""
+    cutoff = (_now() - timedelta(days=days)).isoformat()
+    cur = conn.execute("DELETE FROM login_events WHERE at < ?", (cutoff,))
+    conn.commit()
+    return cur.rowcount
+
+
 def recent_failures(conn, username: str, ip: str) -> int:
     """Failures for this pair since the last success, within the window.
 
@@ -170,12 +190,13 @@ def recent_failures(conn, username: str, ip: str) -> int:
     since = (_now() - timedelta(minutes=WINDOW_MIN)).isoformat()
     rows = conn.execute(
         "SELECT ok FROM login_events WHERE username = ? AND ip = ? AND at > ? "
-        "AND COALESCE(reason, '') NOT LIKE ? "
+        "AND COALESCE(reason, '') NOT LIKE ? AND COALESCE(reason, '') <> ? "
         # by id, not by `at`: several attempts can land in the same microsecond
         # (a script, or a test), and then ordering by the timestamp is
         # arbitrary — a success could sort behind the failures it should have
         # cleared. The row id is the only strictly increasing thing here.
-        "ORDER BY id DESC", (username, ip, since, BLOCKED + "%")).fetchall()
+        "ORDER BY id DESC",
+        (username, ip, since, BLOCKED + "%", PASSWORD_ONLY)).fetchall()
     n = 0
     for r in rows:
         if r["ok"]:
@@ -261,6 +282,61 @@ def throttle_reason(conn, username: str, ip: str) -> Tuple[Optional[int], str]:
     return best, why
 
 
+# Attempts let through and not yet decided. The throttle counts *recorded*
+# failures and argon2 takes ~41 ms, so thirty guesses sent at once all passed
+# the check before the first of them was written down (measured 2026-12-25:
+# 30 of 30, with 5 meant). An attempt in flight therefore counts as a failure
+# until its outcome is known.
+_in_flight: Dict[tuple, int] = {}
+_flight_lock = threading.Lock()
+
+
+class Attempt:
+    """One password or code about to be checked.
+
+        gate = security.Attempt(conn, username, ip)
+        try:
+            if gate.wait: ...refuse, saying gate.why
+            ...verify, record_attempt(...)
+        finally:
+            gate.close()
+
+    Close it after the outcome is recorded, so at no moment is the attempt
+    counted nowhere. One attempt at a time is always possible: this never
+    turns into a longer lock than the three rules already give.
+    """
+
+    def __init__(self, conn, username: str, ip: str):
+        self._keys = (("pair", username, ip), ("ip", ip), ("user", username))
+        self._open = False
+        with _flight_lock:
+            self.wait, self.why = throttle_reason(conn, username, ip)
+            if self.wait:
+                return
+            left = (FREE_TRIES - recent_failures(conn, username, ip),
+                    IP_FREE_TRIES - _failures_since(conn, "ip", ip)[0],
+                    ACCOUNT_FREE_TRIES - _failures_since(conn, "username", username)[0])
+            for key, n in zip(self._keys, left):
+                if _in_flight.get(key, 0) >= max(1, n):
+                    self.wait, self.why = 1, "同時嘗試太多次"
+                    return
+            for key in self._keys:
+                _in_flight[key] = _in_flight.get(key, 0) + 1
+            self._open = True
+
+    def close(self):
+        if not self._open:
+            return
+        self._open = False
+        with _flight_lock:
+            for key in self._keys:
+                n = _in_flight.get(key, 0) - 1
+                if n > 0:
+                    _in_flight[key] = n
+                else:
+                    _in_flight.pop(key, None)
+
+
 # ── per-account IP allowlist ────────────────────────────────────────────────
 
 def parse_networks(raw) -> List[ipaddress._BaseNetwork]:
@@ -316,9 +392,14 @@ def client_ip(request, trust_proxy: bool = False) -> str:
     direct connection from the internet could still name its own source. The
     proxy runs on this machine (Caddy, for HTTPS), so the header is believed
     only from a loopback peer.
+
+    Or from an address the owner named in `VAM_TRUSTED_PROXIES` — a proxy in
+    another Docker container. Naming it there is itself the opt-in, so it
+    does not also need `trust_proxy`, which has no switch on the settings
+    page (2026-11-24).
     """
     peer = getattr(getattr(request, "client", None), "host", "") or "unknown"
-    if trust_proxy and _is_loopback(peer):
+    if (trust_proxy and _is_loopback(peer)) or _listed_proxy(peer):
         fwd = request.headers.get("x-forwarded-for", "")
         if fwd:
             return fwd.split(",")[0].strip()
@@ -337,6 +418,38 @@ def _addr(ip: str):
 def _is_loopback(ip: str) -> bool:
     a = _addr(ip)
     return bool(a and a.is_loopback)
+
+
+def _env_proxies():
+    import os
+    raw = os.environ.get("VAM_TRUSTED_PROXIES", "")
+    try:
+        return parse_networks(raw.replace(";", ",").split(","))
+    except ValueError:
+        # a typo must not start trusting the header from everywhere — nor
+        # take the server down; it simply trusts nothing extra
+        log.warning("VAM_TRUSTED_PROXIES 看不懂，忽略：%r", raw)
+        return []
+
+
+_TRUSTED_PROXIES = _env_proxies()
+
+
+def is_trusted_proxy(ip: str) -> bool:
+    """A peer whose X-Forwarded-For / -Proto headers are believed.
+
+    Loopback always (Caddy on the same machine). In Docker the proxy is a
+    container of its own and connects from the compose network (172.x), so
+    the owner lists it in `VAM_TRUSTED_PROXIES` — an environment variable,
+    not a setting on a page: who sits in front of the server is how it was
+    deployed, and a setting would let anyone with the admin password widen
+    it. Nothing is trusted from there by default."""
+    return _is_loopback(ip) or _listed_proxy(ip)
+
+
+def _listed_proxy(ip: str) -> bool:
+    a = _addr(ip)
+    return bool(a and any(a in n for n in _TRUSTED_PROXIES))
 
 
 # RFC 6598 carrier-grade NAT space. Not "private" to Python, but it is what

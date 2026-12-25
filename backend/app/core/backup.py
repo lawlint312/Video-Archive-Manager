@@ -77,6 +77,13 @@ def same_drive_as_data(dest: str) -> bool:
     second copy on the same machine — but the UI has to say it out loud.
     """
     try:
+        if os.name != "nt":
+            # no drive letters on Linux (the Docker image): the same device
+            # is the same disk, whatever folder it is mounted at
+            p = Path(dest)
+            while not p.exists() and p != p.parent:
+                p = p.parent
+            return p.stat().st_dev == DATA_DIR.stat().st_dev
         a = os.path.splitdrive(str(Path(dest).resolve()))[0].upper()
         b = os.path.splitdrive(str(DATA_DIR.resolve()))[0].upper()
         return bool(a) and a == b

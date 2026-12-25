@@ -107,7 +107,11 @@ def mark_seen(conn, user_id: int) -> int:
 
 def prune(conn, days: int = KEEP_DAYS) -> int:
     cutoff = (_now() - timedelta(days=days)).isoformat()
-    cur = conn.execute("DELETE FROM security_alerts WHERE at < ?", (cutoff,))
+    # Never the newest row, however old: SQLite gives the next one
+    # max(id) + 1, so with it gone the ids would start over below what each
+    # admin has already read, and new alerts would arrive marked as seen.
+    cur = conn.execute("DELETE FROM security_alerts WHERE at < ? "
+                       "AND id < (SELECT MAX(id) FROM security_alerts)", (cutoff,))
     conn.commit()
     return cur.rowcount
 

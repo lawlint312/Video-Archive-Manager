@@ -1,0 +1,24 @@
+# Only what the image needs goes into the build context. data/ holds password
+# hashes and session tokens, local/ and CLAUDE.local.md this machine's own
+# addresses — none of it may end up in an image layer.
+.git
+data/
+cache/
+local/
+tools/
+caddy/
+testdata/
+docs/
+screenshots/
+CLAUDE.md
+CLAUDE.local.md
+**/node_modules
+**/dist
+**/__pycache__
+**/*.py[cod]
+**/.venv
+**/venv
+backend/tests/
+frontend/tests/
+*.bat
+*.vbs

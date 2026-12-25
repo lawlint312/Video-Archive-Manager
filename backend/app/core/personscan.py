@@ -43,6 +43,8 @@ import threading
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
+from .aideps import missing_reason
+
 log = logging.getLogger("vam")
 
 # The confidence a detection needs before it counts as a person.
@@ -104,7 +106,7 @@ def probe(data_dir: Path) -> dict:
         info["gpu"] = bool(torch.cuda.is_available())
         info["device"] = 0 if info["gpu"] else "cpu"
     except Exception as e:
-        info["reason"] = f"缺少套件：{e.__class__.__name__}"
+        info["reason"] = missing_reason(e)
         return info
     if not info["model"]:
         info["reason"] = f"找不到模型：{model_path(data_dir)}"

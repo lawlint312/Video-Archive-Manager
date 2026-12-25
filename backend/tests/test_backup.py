@@ -113,6 +113,12 @@ def test_due_and_problem_messages():
     check(backup.problem_with(ok_dir) is None, "可以寫入的完整路徑就過")
     check(backup.same_drive_as_data(str(DATA_DIR)),
           "跟資料同一顆磁碟機代號要認得出來 —— 設定畫面要據此提醒")
+    if os.name != "nt":
+        # Linux (Docker): no drive letters; a folder not made yet counts as
+        # the disk it would be made on, /proc is never the data's disk
+        check(backup.same_drive_as_data(os.path.join(str(DATA_DIR), "not", "yet")),
+              "Linux：還沒建立的資料夾看它所在的磁碟")
+        check(not backup.same_drive_as_data("/proc"), "Linux：別的檔案系統不算同一顆")
 
 
 def test_no_failure_before_setup():

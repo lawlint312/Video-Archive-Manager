@@ -164,12 +164,14 @@ def endpoints():
         old = sqlite3.connect(str(db.DB_PATH))
         old.execute("CREATE TABLE photo_similar (folder TEXT PRIMARY KEY, "
                     "threshold INTEGER NOT NULL, applied_at TEXT)")
-        old.execute("INSERT INTO photo_similar VALUES ('x:\legacy', 65, NULL)")
+        from app.core.videoflags import key as _key
+        legacy = str(tmp / "Legacy")
+        old.execute("INSERT INTO photo_similar VALUES (?, 65, NULL)", (_key(legacy),))
         old.commit()
         old.close()
         db.init_db()
         from app.core import photosimilar as ps
-        check(ps.saved("x:\legacy") == {"threshold": 65, "color": None},
+        check(ps.saved(legacy) == {"threshold": 65, "color": None},
               "舊資料表遷移後讀得到，且舊資料的顏色是 None 不是 0")
         folder = tmp / "Someone"
         (folder / "P").mkdir(parents=True)

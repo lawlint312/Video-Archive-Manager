@@ -87,8 +87,13 @@ def qr_svg(uri: str) -> Optional[str]:
     except ImportError:
         return None
     buf = io.BytesIO()          # segno writes bytes even for SVG
+    # omitsize: a viewBox instead of width/height, so the page's CSS width
+    # scales the whole code. With a fixed 245×245 and the dialog's 220 px
+    # cap, the right and bottom were cut off and nothing could scan it
+    # (2026-11-26) — the URI's algorithm/digits/period make it version 7.
     segno.make(uri, error="m").save(buf, kind="svg", scale=5, border=2,
-                                    dark="#cdd6f4", light=None, xmldecl=False)
+                                    dark="#cdd6f4", light=None, xmldecl=False,
+                                    omitsize=True)
     return buf.getvalue().decode("utf-8")
 
 

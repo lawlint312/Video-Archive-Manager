@@ -44,6 +44,13 @@ def main():
           and v["dirty"] is False, f"number only ({v})")
     check(version.read(Path(tempfile.mkdtemp()))["version"] == "", "no VERSION file → empty")
 
+    import shutil
+    if not shutil.which("git"):
+        # the Docker image has no git, and needs none: the server there shows
+        # the number only, which is what the part above checks
+        print("\n(git is not installed here: the git cases are skipped)")
+        return 1 if FAIL else 0
+
     print("\ngit, tagged")
     git(tmp, "init", "-q")
     (tmp / "a.py").write_text("1", encoding="utf-8")
